@@ -22,7 +22,7 @@ version = "0.2.0-alpha.1"
 edition = "2021"
 rust-version = "1.100.0"
 license = "Apache-2.0"
-repository = "https://github.com/shaynlink/lilia"
+repository = "https://github.com/shaynlink/liliadb"
 # Released as binaries and platform packages, never to crates.io.
 publish = false
 

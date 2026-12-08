@@ -1,8 +1,8 @@
 # LiliaDB
 
-[![CI](https://github.com/shaynlink/lilia/actions/workflows/ci.yml/badge.svg)](https://github.com/shaynlink/lilia/actions/workflows/ci.yml)
-[![Compat Runtimes](https://github.com/shaynlink/lilia/actions/workflows/compat-runtimes.yml/badge.svg)](https://github.com/shaynlink/lilia/actions/workflows/compat-runtimes.yml)
-[![npm version](https://img.shields.io/npm/v/@liliadb/node.svg)](https://www.npmjs.com/package/@liliadb/node)
+[![CI](https://github.com/shaynlink/liliadb/actions/workflows/ci.yml/badge.svg)](https://github.com/shaynlink/liliadb/actions/workflows/ci.yml)
+[![Compat Runtimes](https://github.com/shaynlink/liliadb/actions/workflows/compat-runtimes.yml/badge.svg)](https://github.com/shaynlink/liliadb/actions/workflows/compat-runtimes.yml)
+[![Release](https://img.shields.io/github/v/release/shaynlink/liliadb?include_prereleases&sort=semver)](https://github.com/shaynlink/liliadb/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 LiliaDB is a local-first multimodel database written in Rust, on its own storage engine: a
@@ -19,45 +19,62 @@ CLI and an HTTP gateway. Every binding runs the same operations through one exec
 
 ## Status
 
-`v0.2` in progress: the storage engine and the data models (`lilia-engine`, `lilia-db`) replace
-the SQLite engine of `v0.1`, which is gone. Record versions are the engine's sequence numbers of
-the writes. See the [changelog](CHANGELOG.md).
+**`0.2.0-alpha.1`**, the first release of `v0.2`: the storage engine and the data models
+(`lilia-engine`, `lilia-db`) replace the SQLite engine of `v0.1`, which is gone. Record versions
+are the engine's sequence numbers of the writes. This is an alpha: the on-disk format and the APIs
+may still change between releases, and a `v0.1` database does not open in `v0.2`. See the
+[changelog](CHANGELOG.md).
 
 ---
 
 ## Installation
 
-### 1. Homebrew (macOS & Linux)
-Install the standalone CLI (`lilia`) and Daemon (`lilia-daemon`):
+LiliaDB is not published to a package registry (npm, crates.io) or a Homebrew tap. A release is a
+signed tag and its [GitHub release](https://github.com/shaynlink/liliadb/releases); everything else
+builds from a checkout of that tag.
+
+### 1. CLI and daemon (prebuilt)
+
+Each release carries `lilia-<platform>.tar.gz` archives with the CLI (`lilia`) and the daemon
+(`lilia-daemon`) for `darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu` and
+`win32-x64-msvc`, the Node-API addon of each platform (`liliadb-node-<platform>-<version>.tgz`),
+a `SHA256SUMS` file, and Homebrew formulas (`lilia.rb`) carrying the release's checksums, for a
+tap of your own.
 
 ```bash
-# Add the official tap and install
-brew tap liliadb/tap
-brew install lilia
-
-# Or run the daemon as a background service
-brew services start liliadb
+gh release download v0.2.0-alpha.1 --repo shaynlink/liliadb --pattern 'lilia-darwin-arm64.tar.gz' --pattern SHA256SUMS
+shasum -a 256 lilia-darwin-arm64.tar.gz   # must match its line in SHA256SUMS
+tar -xzf lilia-darwin-arm64.tar.gz
 ```
 
-### 2. JavaScript / TypeScript (Node.js, Bun, WebAssembly)
+### 2. From source
 
-**Native Node-API (Node.js, Bun, Deno):**
+Rust `1.100.0` (pinned by `rust-toolchain.toml`), Node.js `22` or later and pnpm `11.5.2`.
+
 ```bash
-# Node.js (npm / pnpm / yarn)
-pnpm add @liliadb/node
+git clone --branch v0.2.0-alpha.1 https://github.com/shaynlink/liliadb.git
+cd liliadb
 
-# Bun
-bun add @liliadb/node
+# CLI and daemon
+cargo install --path apps/lilia-cli
+cargo install --path apps/lilia-daemon
 
-# Deno
-deno add npm:@liliadb/node
+# JavaScript packages: @liliadb/node (Node.js, Bun, Deno) and its native addon
+pnpm install
+pnpm --filter "@liliadb/node..." build
 ```
 
-**WebAssembly, Browsers (OPFS) & Edge Runtimes (Cloudflare Workers, Deno Deploy, Vercel Edge):**
-```bash
-pnpm add @liliadb/wasm
-# or
-npm install @liliadb/wasm
+An application then depends on the built package by path (`pnpm add ../liliadb/packages/node`).
+The WebAssembly package (`@liliadb/wasm`, browsers on OPFS and edge runtimes) needs `wasm-bindgen`
+and a clang able to target `wasm32`: see [its README](packages/wasm/README.md).
+
+### 3. Rust
+
+The crates are `publish = false`; depend on the tag:
+
+```toml
+[dependencies]
+lilia-db = { git = "https://github.com/shaynlink/liliadb", tag = "v0.2.0-alpha.1" }
 ```
 
 ---
@@ -166,6 +183,10 @@ of each record it touches.
 - **Text embeddings** (`lilia-embed`): `all-MiniLM-L6-v2` on candle, for the vectors an
   application stores.
 
+Some features of `v0.1` (blobs, sharding, change streams, materialized views, P2P sync,
+encryption at rest, backups, plugins…) have no `v0.2` equivalent yet: [Not in v0.2
+yet](docs/architecture.md#not-in-v02-yet) lists them.
+
 ## Bindings
 
 | Surface | Package | How it reaches the engine |
@@ -176,7 +197,7 @@ of each record it touches.
 | React Native | `@liliadb/react-native` | JSI over the C ABI (New Architecture). |
 | iOS, macOS | `packages/apple-spm` | UniFFI Swift package. |
 | Android | `packages/android-sdk` | UniFFI Kotlin package. |
-| Flutter | `packages/flutter` | `dart:ffi` over the C ABI. |
+| Flutter | `packages/flutter` | FFI plugin (`dart:ffi` over the C ABI), Swift Package Manager or CocoaPods on Apple. |
 | Shell | `lilia` | CLI, embedded or through the daemon. |
 | Other processes | `lilia-daemon` | Local socket or named pipe (`rkyv` or JS frames), loopback HTTP. |
 
@@ -236,7 +257,14 @@ pnpm bench:compare
   `@liliadb/react-native`, `apple-spm`, `android-sdk`, `flutter`.
 - `tools/`: mobile and WebAssembly build scripts (`mobile/`, `wasm/`), the conformance suite
   (`conformance/`), benchmarks (`lilia-bench/`, `benchmarks/`).
-- `Formula/`: Homebrew packaging.
+- `fuzz/`: `cargo-fuzz` targets (request decoding, execution, opening a damaged database), run
+  nightly.
+- `Formula/`: Homebrew formulas, rewritten with each release's checksums.
+
+Quality gates: `cargo test`, Clippy, `tools/lint.sh` (the storage rules of the RFC), `oxlint` and
+`oxfmt` for the TypeScript, `cargo-deny` for advisories and licenses, CodeQL, the conformance suite
+shared by every binding, and the cross-runtime gate (Node.js, Bun, Deno). Vulnerabilities are
+reported privately: see the [security policy](SECURITY.md).
 
 Documentation: [Architecture](docs/architecture.md) | [Storage design](docs/v0.2-storage-paradigm.md) | [Bindings contract](docs/v0.2-bindings-contract.md) | [HTTP API](docs/http_api.md) | [Benchmarks](docs/benchmarks.md) | [Security Policy](SECURITY.md)
 

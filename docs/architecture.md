@@ -334,4 +334,5 @@ content-addressed blobs, sharding, live queries and change streams, materialized
 logical clocks, P2P sync, dictionary compression, WebAssembly UDFs, automatic embeddings,
 encryption at rest, backups and vacuum, the shared-memory reader and plugins. The [bindings
 contract](v0.2-bindings-contract.md) §3 lists each one and what brings it back. A v0.1 database
-does not open in v0.2; `lilia import` (alpha.6) will read it.
+does not open in v0.2; `lilia import`, step alpha.6 of the [storage RFC](v0.2-storage-paradigm.md)
+roadmap (§7), will read it.

@@ -28,23 +28,26 @@ and daemon database written in Rust.
 
 ## 2. Installation
 
+The package is not published to npm: build it from a checkout of a
+[release tag](https://github.com/shaynlink/liliadb/releases), then depend on it by path.
+
 ```bash
-# pnpm
-pnpm add @liliadb/node
+git clone --branch v0.2.0-alpha.1 https://github.com/shaynlink/liliadb.git
+cd liliadb
+pnpm install
+pnpm --filter "@liliadb/node..." build   # the addon for this machine, then the TypeScript
 
-# npm
-npm install @liliadb/node
-
-# Bun
-bun add @liliadb/node
-
-# Deno 2
-deno add npm:@liliadb/node
+# In the application
+pnpm add ../liliadb/packages/node        # or: bun add ../liliadb/packages/node
 ```
 
-> **Native addons**: Prebuilds are published for `darwin-arm64`, `darwin-x64`,
-> `linux-arm64-gnu`, `linux-x64-gnu`, and `win32-x64-msvc`. Set `LILIA_NATIVE_PATH` to
-> load a locally built addon instead.
+Deno 2 loads it through `npm:` specifiers from a `node_modules` directory
+(`--node-modules-dir=auto`).
+
+> **Native addons**: each GitHub release carries the prebuilt addon of `darwin-arm64`,
+> `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu` and `win32-x64-msvc`
+> (`liliadb-node-<platform>-<version>.tgz`). Set `LILIA_NATIVE_PATH` to load a locally built
+> addon instead.
 
 ---
 

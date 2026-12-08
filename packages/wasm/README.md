@@ -29,10 +29,14 @@ The calls are those of every LiliaDB JavaScript client (`@liliadb/client`): the 
 
 ## Installation
 
+The package is not published to npm: build it from a checkout of a
+[release tag](https://github.com/shaynlink/liliadb/releases) (see [Building the module](#building-the-module) for
+what the build needs), then depend on it by path.
+
 ```sh
-pnpm add @liliadb/wasm
-# or
-npm install @liliadb/wasm
+tools/wasm/build.sh
+pnpm --filter @liliadb/wasm build
+pnpm add ../liliadb/packages/wasm   # in the application
 ```
 
 The package ships the module in `pkg/` (`lilia_wasm_bg.wasm`, about 36 MB, 10 MB gzipped:
