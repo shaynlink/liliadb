@@ -15,10 +15,11 @@
  */
 
 import { execSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { replaceFile } from "./replace-file.mjs";
 
 const TARGET_MAP = {
   "aarch64-apple-darwin": {
@@ -141,7 +142,7 @@ function main() {
   const stagedPath = join(targetPkgDir, "lilia_node_native.node");
 
   console.log(`Staging prebuild to: ${stagedPath}`);
-  copyFileSync(sourceLib, stagedPath);
+  replaceFile(sourceLib, stagedPath);
 
   // Smoke test if native host
   if (!isCross) {
