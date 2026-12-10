@@ -53,7 +53,7 @@ datafusion = { version = "55.2.0", default-features = false, features = [
     "string_expressions",
     "unicode_expressions",
 ] }
-datafusion-functions-json = "0.55.6"
+datafusion-functions-json = "0.56.0"
 h3o = { version = "0.11", default-features = false }
 hex = "0.4.3"
 libc = "0.2.186"
