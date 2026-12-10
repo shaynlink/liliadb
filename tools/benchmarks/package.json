@@ -9,11 +9,11 @@
     "@duckdb/node-api": "2.0.1-r.1",
     "@electric-sql/pglite": "^0.6.1",
     "@surrealdb/node": "^3.2.0",
-    "@surrealdb/node-native": "4.0.1",
+    "@surrealdb/node-native": "4.0.2",
     "better-sqlite3": "^13.2.0",
     "classic-level": "^3.0.0",
     "libsql": "^0.5.29",
-    "lmdb": "^3.5.11",
+    "lmdb": "^3.5.12",
     "sqlite3": "^6.0.1",
     "surrealdb": "^2.2.2"
   }
