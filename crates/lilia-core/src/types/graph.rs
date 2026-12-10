@@ -22,7 +22,11 @@ pub(crate) const fn default_edge_weight() -> f64 {
 #[rkyv(crate = rkyv, derive(Debug, PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
+    /// Also accepts `"outgoing"`, the spelling used by the Node SDK and the HTTP API.
+    #[serde(alias = "outgoing")]
     Outbound,
+    /// Also accepts `"incoming"`, the spelling used by the Node SDK and the HTTP API.
+    #[serde(alias = "incoming")]
     Inbound,
     Both,
 }
@@ -215,5 +219,29 @@ impl Default for PageRankConfig {
             direction: Direction::Outbound,
             edge_kind: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Direction;
+
+    #[test]
+    fn direction_accepts_sdk_spellings_and_serializes_canonically() {
+        for (input, expected) in [
+            ("\"outbound\"", Direction::Outbound),
+            ("\"outgoing\"", Direction::Outbound),
+            ("\"inbound\"", Direction::Inbound),
+            ("\"incoming\"", Direction::Inbound),
+            ("\"both\"", Direction::Both),
+        ] {
+            let direction: Direction = serde_json::from_str(input).unwrap();
+            assert_eq!(direction, expected);
+        }
+        assert_eq!(
+            serde_json::to_string(&Direction::Outbound).unwrap(),
+            "\"outbound\""
+        );
+        assert!(serde_json::from_str::<Direction>("\"sideways\"").is_err());
     }
 }
