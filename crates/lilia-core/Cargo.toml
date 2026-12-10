@@ -16,7 +16,7 @@ cjk = ["dep:jieba-rs"]
 blake3.workspace = true
 h3o.workspace = true
 hex.workspace = true
-jieba-rs = { version = "0.11", optional = true }
+jieba-rs = { version = "0.12", optional = true }
 rand.workspace = true
 rkyv.workspace = true
 serde.workspace = true
