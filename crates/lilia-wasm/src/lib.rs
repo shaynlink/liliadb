@@ -198,7 +198,7 @@ impl WasmDatabase {
             } else {
                 PathBuf::from(format!("file:{}?mode=memory&cache=shared", options.path))
             }
-        } else if options.vfs.as_deref() == Some("opfs")
+        } else if matches!(options.vfs.as_deref(), Some("opfs" | "opfs-sahpool"))
             || (options.vfs.as_deref() == Some("auto") && is_opfs_supported())
             || options.path.contains("?vfs=opfs-sahpool")
         {

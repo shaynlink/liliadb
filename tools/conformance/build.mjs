@@ -1,6 +1,6 @@
-import { copyFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { command } from './process.mjs';
+import { replaceFile } from '../replace-file.mjs';
 
 for (const [binary, args] of [
   ['cargo', ['build', '--workspace']],
@@ -11,4 +11,4 @@ for (const [binary, args] of [
 }
 const library = process.platform === 'win32' ? 'lilia_node_native.dll'
   : process.platform === 'darwin' ? 'liblilia_node_native.dylib' : 'liblilia_node_native.so';
-copyFileSync(resolve('target/debug', library), resolve('target/debug/lilia_node_native.node'));
+replaceFile(resolve('target/debug', library), resolve('target/debug/lilia_node_native.node'));

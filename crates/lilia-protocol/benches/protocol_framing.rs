@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use lilia_core::BatchOperation;
-use lilia_protocol::{read_archived_frame, read_archived_frame_unchecked, read_frame, Operation, Request};
+use lilia_protocol::{
+    read_archived_frame, read_archived_frame_unchecked, read_frame, Operation, Request,
+};
 use rkyv::util::AlignedVec;
 use tokio::runtime::Runtime;
 
@@ -35,6 +37,10 @@ fn create_bench_request() -> Request {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one benchmark group with its fixture setup, clearer unsplit"
+)]
 fn bench_protocol_framing(c: &mut Criterion) {
     let req = create_bench_request();
 
@@ -44,17 +50,7 @@ fn bench_protocol_framing(c: &mut Criterion) {
     let json_bytes = serde_json::to_vec(&req).expect("serialize json");
 
     // Pre-build stream frame buffers (4-byte length prefix + payload)
-    let mut rkyv_framed = Vec::with_capacity(rkyv_bytes.len() + 4);
-    rkyv_framed.extend_from_slice(&(rkyv_bytes.len() as u32).to_be_bytes());
-    rkyv_framed.extend_from_slice(&rkyv_bytes);
-
-    let mut rmp_framed = Vec::with_capacity(rmp_bytes.len() + 4);
-    rmp_framed.extend_from_slice(&(rmp_bytes.len() as u32).to_be_bytes());
-    rmp_framed.extend_from_slice(&rmp_bytes);
-
-    let mut json_framed = Vec::with_capacity(json_bytes.len() + 4);
-    json_framed.extend_from_slice(&(json_bytes.len() as u32).to_be_bytes());
-    json_framed.extend_from_slice(&json_bytes);
+    let rkyv_framed = length_prefixed(&rkyv_bytes);
 
     // ==========================================
     // Group 1: Frame Serialization
@@ -111,7 +107,8 @@ fn bench_protocol_framing(c: &mut Criterion) {
 
     g2.bench_function("3_rkyv_read_frame_owned", |b| {
         b.iter(|| {
-            let decoded: Request = rkyv::from_bytes::<Request, rkyv::rancor::Error>(black_box(&rkyv_bytes)).unwrap();
+            let decoded: Request =
+                rkyv::from_bytes::<Request, rkyv::rancor::Error>(black_box(&rkyv_bytes)).unwrap();
             let token = black_box(&decoded.token);
             black_box(token);
         });
@@ -127,7 +124,8 @@ fn bench_protocol_framing(c: &mut Criterion) {
 
     g2.bench_function("5_rkyv_read_archived_unchecked_0ns", |b| {
         b.iter(|| {
-            let archived = unsafe { lilia_core::access_archived_unchecked::<Request>(black_box(&rkyv_bytes)) };
+            let archived =
+                unsafe { lilia_core::access_archived_unchecked::<Request>(black_box(&rkyv_bytes)) };
             let token = archived.token.as_str();
             black_box(token);
         });
@@ -158,7 +156,9 @@ fn bench_protocol_framing(c: &mut Criterion) {
         b.iter(|| {
             let mut cursor = Cursor::new(&rkyv_framed);
             rt.block_on(async {
-                let archived = read_archived_frame::<Request>(&mut cursor, &mut buffer).await.unwrap();
+                let archived = read_archived_frame::<Request>(&mut cursor, &mut buffer)
+                    .await
+                    .unwrap();
                 let token = archived.token.as_str();
                 black_box(token);
             });
@@ -170,7 +170,9 @@ fn bench_protocol_framing(c: &mut Criterion) {
         b.iter(|| {
             let mut cursor = Cursor::new(&rkyv_framed);
             rt.block_on(async {
-                let archived = read_archived_frame_unchecked::<Request>(&mut cursor, &mut buffer).await.unwrap();
+                let archived = read_archived_frame_unchecked::<Request>(&mut cursor, &mut buffer)
+                    .await
+                    .unwrap();
                 let token = archived.token.as_str();
                 black_box(token);
             });
@@ -182,3 +184,12 @@ fn bench_protocol_framing(c: &mut Criterion) {
 
 criterion_group!(benches, bench_protocol_framing);
 criterion_main!(benches);
+
+/// Prefixes `payload` with its big-endian `u32` length, as the IPC framing does.
+fn length_prefixed(payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len()).expect("benchmark payload fits a u32 frame");
+    let mut framed = Vec::with_capacity(payload.len() + 4);
+    framed.extend_from_slice(&length.to_be_bytes());
+    framed.extend_from_slice(payload);
+    framed
+}

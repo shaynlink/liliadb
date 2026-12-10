@@ -280,11 +280,9 @@ fn test_zero_copy_overlay_aligned_vec_ryow() {
 
     // Read RYOW via with_archived_kv and typed_get_archived
     let owner = db
-        .typed_get_archived::<AccountRecord, _, _>(
-            "buffered_events",
-            b"acc:7777",
-            |archived| archived.owner.as_str().to_string(),
-        )
+        .typed_get_archived::<AccountRecord, _, _>("buffered_events", b"acc:7777", |archived| {
+            archived.owner.as_str().to_string()
+        })
         .expect("typed_get_archived from overlay")
         .expect("account exists");
     assert_eq!(owner, "Alan Turing");
@@ -306,11 +304,9 @@ fn test_zero_copy_overlay_aligned_vec_ryow() {
     db.flush_writes().expect("flush writes");
 
     let post_flush = db
-        .typed_get_archived::<AccountRecord, _, _>(
-            "buffered_events",
-            b"acc:7777",
-            |archived| archived.owner.as_str().to_string(),
-        )
+        .typed_get_archived::<AccountRecord, _, _>("buffered_events", b"acc:7777", |archived| {
+            archived.owner.as_str().to_string()
+        })
         .expect("typed_get_archived post flush")
         .expect("account exists");
     assert_eq!(post_flush, "Alan Turing");

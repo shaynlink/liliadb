@@ -715,39 +715,40 @@ function encodeCrdtJsonStateBytes(state: Uint8Array | LwwJsonDocumentState): Uin
   return new Uint8Array(deflateRawSync(Buffer.from(wireJson, "utf8")));
 }
 
-export function batchOpToWire(
-  op: BatchOperation,
-  mode: "msgpack-daemon" | "msgpack-native" | "json-native"
-): Record<string, unknown> {
-  const isJson = mode === "json-native";
-  const encodeVersion = (v: bigint | undefined) => {
-    const checked = checkedVersion(v);
-    if (checked === undefined) return undefined;
-    return mode === "msgpack-daemon" ? checked : checked.toString();
-  };
-  const encodeExpiry = (ms: number | undefined) => {
-    const checked = checkedExpiry(ms);
-    if (checked === undefined) return undefined;
-    return mode === "msgpack-daemon" ? BigInt(checked) : checked;
-  };
-  const encodeBytes = (bytes: Uint8Array) => (isJson ? [...bytes] : bytes);
+/**
+ * Drops `undefined` object properties recursively (and turns `undefined` array
+ * items into `null`), matching what `JSON.stringify` does. Native serde
+ * conversion would otherwise read `undefined` as an explicit unit value and
+ * reject fields that rely on their Rust default. Binary views are kept as-is.
+ */
+export function withoutUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : withoutUndefined(item))) as T;
+  if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
+  const record: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== undefined) record[key] = withoutUndefined(item);
+  }
+  return record as T;
+}
 
+/** Converts a batch operation to its serde wire shape, shared by the embedded and daemon clients. */
+export function batchOpToWire(op: BatchOperation): Record<string, unknown> {
   switch (op.model) {
     case "kv_set":
       return {
         model: "kv_set",
         namespace: op.namespace,
-        key: encodeBytes(op.key),
-        value: encodeBytes(op.value),
-        if_version: encodeVersion(op.ifVersion),
-        expires_at_ms: encodeExpiry(op.expiresAtMs),
+        key: op.key,
+        value: op.value,
+        if_version: checkedVersion(op.ifVersion),
+        expires_at_ms: checkedExpiry(op.expiresAtMs),
       };
     case "kv_delete":
       return {
         model: "kv_delete",
         namespace: op.namespace,
-        key: encodeBytes(op.key),
-        if_version: encodeVersion(op.ifVersion),
+        key: op.key,
+        if_version: checkedVersion(op.ifVersion),
       };
     case "json_put":
       return {
@@ -755,15 +756,15 @@ export function batchOpToWire(
         space: op.space,
         id: op.id,
         value: op.value,
-        if_version: encodeVersion(op.ifVersion),
+        if_version: checkedVersion(op.ifVersion),
       };
     case "json_put_raw":
       return {
         model: "json_put_raw",
         space: op.space,
         id: op.id,
-        data: encodeBytes(op.data),
-        if_version: encodeVersion(op.ifVersion),
+        data: op.data,
+        if_version: checkedVersion(op.ifVersion),
       };
     case "json_put_hlc":
       return {
@@ -780,7 +781,7 @@ export function batchOpToWire(
         model: "json_delete",
         space: op.space,
         id: op.id,
-        if_version: encodeVersion(op.ifVersion),
+        if_version: checkedVersion(op.ifVersion),
       };
     case "graph_set_node":
       return {
@@ -835,7 +836,7 @@ export function batchOpToWire(
         id: op.id,
         dim: op.dim,
         element_type: op.elementType ?? "float32",
-        vector: encodeBytes(vectorToBytes(op.vector, op.elementType)),
+        vector: vectorToBytes(op.vector, op.elementType),
       };
     case "vector_delete":
       return {
@@ -849,7 +850,7 @@ export function batchOpToWire(
         space: op.space,
         id: op.id,
         actor_id: op.actorId,
-        amount: isJson ? Number(op.amount) : typeof op.amount === "bigint" ? op.amount : Number(op.amount),
+        amount: typeof op.amount === "bigint" ? op.amount : Number(op.amount),
       };
     case "crdt_pn_counter_decrement":
       return {
@@ -857,7 +858,7 @@ export function batchOpToWire(
         space: op.space,
         id: op.id,
         actor_id: op.actorId,
-        amount: isJson ? Number(op.amount) : typeof op.amount === "bigint" ? op.amount : Number(op.amount),
+        amount: typeof op.amount === "bigint" ? op.amount : Number(op.amount),
       };
     case "crdt_or_set_add":
       return {
@@ -899,7 +900,7 @@ export function batchOpToWire(
         model: "crdt_json_merge",
         space: op.space,
         id: op.id,
-        state: encodeBytes(encodeCrdtJsonStateBytes(op.state)),
+        state: encodeCrdtJsonStateBytes(op.state),
       };
   }
 }

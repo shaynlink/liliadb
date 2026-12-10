@@ -6,7 +6,10 @@ use std::sync::Arc;
 use super::helpers::DocRef;
 use crate::json::BinaryDoc;
 
-/// A thread-safe, immutable compiled query predicate executing native ARM64 / x86_64 instructions.
+/// Documents per native batch call, sized to keep the batch working set in L1 cache.
+const CHUNK_SIZE: usize = 1024;
+
+/// A thread-safe, immutable compiled query predicate executing native ARM64 / `x86_64` instructions.
 #[derive(Clone)]
 pub struct CompiledPredicate {
     pub(crate) eval_fn: unsafe extern "C" fn(*const u8, usize) -> u8,
@@ -20,7 +23,7 @@ impl std::fmt::Debug for CompiledPredicate {
         f.debug_struct("CompiledPredicate")
             .field("eval_fn", &(self.eval_fn as usize as *const ()))
             .field("batch_fn", &(self.batch_fn as usize as *const ()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -63,8 +66,6 @@ impl CompiledPredicate {
             return;
         }
 
-        // Process in L1-cache friendly chunks (up to 1024 docs per batch call)
-        const CHUNK_SIZE: usize = 1024;
         let mut doc_refs = Vec::with_capacity(docs.len().min(CHUNK_SIZE));
         let mut match_buf = vec![0u32; docs.len().min(CHUNK_SIZE)];
 
@@ -95,7 +96,6 @@ impl CompiledPredicate {
             return;
         }
 
-        const CHUNK_SIZE: usize = 1024;
         let mut doc_refs = Vec::with_capacity(bytes_slices.len().min(CHUNK_SIZE));
         let mut match_buf = vec![0u32; bytes_slices.len().min(CHUNK_SIZE)];
 

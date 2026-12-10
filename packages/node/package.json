@@ -30,7 +30,6 @@
     "bench:full": "node dist/benchmarks/runner.js --workload all",
     "package": "pnpm pack --pack-destination ../../dist"
   },
-  "dependencies": { "@msgpack/msgpack": "3.1.2" },
   "optionalDependencies": {
     "@liliadb/node-darwin-arm64": "workspace:*",
     "@liliadb/node-darwin-x64": "workspace:*",

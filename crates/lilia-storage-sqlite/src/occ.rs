@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use lilia_core::{
     BatchOperation, ErrorCode, JsonEntry, KvEntry, LiliaError, MutationResult, Result,
@@ -237,7 +238,8 @@ impl ShardedVersionRegistry {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
-        (hasher.finish() as usize) & (self.shard_count - 1)
+        // Masking keeps the value below `shard_count`, so it always fits in a usize.
+        usize::try_from(hasher.finish() & (self.shard_count as u64 - 1)).unwrap_or_default()
     }
 
     pub fn get(&self, key: &OccKey) -> Option<u64> {
@@ -314,11 +316,19 @@ impl GroupCommitWaiter {
     }
 }
 
+/// Pending JSON writes keyed by `(space, id)`: the committed version and the
+/// document, or `None` for a pending deletion.
+type PendingJson = HashMap<(String, String), (u64, Option<JsonEntry>)>;
+
+/// Pending KV writes keyed by `(namespace, key)`: the committed version and the
+/// entry, or `None` for a pending deletion.
+type PendingKv = HashMap<(String, Vec<u8>), (u64, Option<KvEntry>)>;
+
 /// Ephemeral in-memory overlay buffering validated modifications pending persistence in SQLite.
 #[derive(Debug, Default)]
 pub(crate) struct OccOverlay {
-    json: RwLock<HashMap<(String, String), (u64, Option<JsonEntry>)>>,
-    kv: RwLock<HashMap<(String, Vec<u8>), (u64, Option<KvEntry>)>>,
+    json: RwLock<PendingJson>,
+    kv: RwLock<PendingKv>,
 }
 
 impl OccOverlay {
@@ -460,6 +470,59 @@ impl OccGroupCommitCoordinator {
         waiter.wait(Duration::from_millis(self.options.commit_timeout_ms))
     }
 
+    /// Applies every queued transaction of `batch` in one SQLite write
+    /// transaction and records the commit in the ledger.
+    fn apply_merged_batch(db: &Database, batch: &[CommitItem]) -> Result<Vec<Vec<MutationResult>>> {
+        let mut writer = db.lock_writer()?;
+        let mut tx = writer.transaction()?;
+
+        let mut batch_results = Vec::with_capacity(batch.len());
+        for item in batch {
+            let mut item_results = Vec::with_capacity(item.ops.len());
+            for op in &item.ops {
+                let res = crate::transaction::apply(
+                    &mut tx,
+                    op,
+                    db.codec.as_ref(),
+                    &db.dict_registry,
+                    &db.json_options,
+                    db.hlc.as_ref(),
+                    &db.cas,
+                    db.shard_manager.as_deref(),
+                    Some(db.integrity.as_ref()),
+                )?;
+                match op {
+                    BatchOperation::VectorSet {
+                        collection,
+                        id,
+                        dim,
+                        element_type,
+                        vector,
+                    } => {
+                        db.sync_hnsw_insert(collection, id, *dim, *element_type, vector, &mut tx)?;
+                    }
+                    BatchOperation::VectorDelete { collection, id } => {
+                        db.sync_hnsw_delete(collection, id, &mut tx)?;
+                    }
+                    _ => {}
+                }
+                item_results.push(res);
+            }
+            batch_results.push(item_results);
+        }
+
+        // Record commit in Merkle ledger
+        let mut ledger_entries = Vec::new();
+        for (item, res) in batch.iter().zip(&batch_results) {
+            ledger_entries.extend(crate::ledger::operation_entries(&item.ops, res));
+        }
+        db.ledger
+            .record_commit(tx.conn(), ledger_entries, crate::storage::now_ms())?;
+
+        tx.commit()?;
+        Ok(batch_results)
+    }
+
     fn run_leader_loop(&self, db: &Database, stats: &OccStats) {
         loop {
             let batch: Vec<CommitItem> = {
@@ -485,63 +548,7 @@ impl OccGroupCommitCoordinator {
                 .fetch_add(batch_len as u64, Ordering::Relaxed);
 
             // Execute the entire merged batch inside a SINGLE SQLite write transaction!
-            let outcome: Result<Vec<Vec<MutationResult>>> = (|| {
-                let mut writer = db.lock_writer()?;
-                let mut tx = writer.transaction()?;
-
-                let mut batch_results = Vec::with_capacity(batch.len());
-                for item in &batch {
-                    let mut item_results = Vec::with_capacity(item.ops.len());
-                    for op in &item.ops {
-                        let res = crate::transaction::apply(
-                            &mut tx,
-                            op,
-                            db.codec.as_ref(),
-                            &db.dict_registry,
-                            &db.json_options,
-                            db.hlc.as_ref(),
-                            &db.cas,
-                            db.shard_manager.as_deref(),
-                            Some(db.integrity.as_ref()),
-                        )?;
-                        match op {
-                            BatchOperation::VectorSet {
-                                collection,
-                                id,
-                                dim,
-                                element_type,
-                                vector,
-                            } => {
-                                db.sync_hnsw_insert(
-                                    collection,
-                                    id,
-                                    *dim,
-                                    *element_type,
-                                    vector,
-                                    &mut tx,
-                                )?;
-                            }
-                            BatchOperation::VectorDelete { collection, id } => {
-                                db.sync_hnsw_delete(collection, id, &mut tx)?;
-                            }
-                            _ => {}
-                        }
-                        item_results.push(res);
-                    }
-                    batch_results.push(item_results);
-                }
-
-                // Record commit in Merkle ledger
-                let mut ledger_entries = Vec::new();
-                for (item, res) in batch.iter().zip(&batch_results) {
-                    ledger_entries.extend(crate::ledger::operation_entries(&item.ops, res));
-                }
-                db.ledger
-                    .record_commit(tx.conn(), ledger_entries, crate::storage::now_ms())?;
-
-                tx.commit()?;
-                Ok(batch_results)
-            })();
+            let outcome = Self::apply_merged_batch(db, &batch);
 
             match outcome {
                 Ok(batch_results) => {
@@ -670,6 +677,10 @@ impl OccManager {
     }
 
     /// Submit validated operations to the group commit coordinator.
+    ///
+    /// # Errors
+    /// Returns the error of the merged write transaction the operations were
+    /// committed in, such as a storage failure or a constraint violation.
     pub fn group_commit(
         &self,
         db: &Database,

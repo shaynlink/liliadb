@@ -20,6 +20,7 @@ pub enum ShmBackend {
 }
 
 impl ShmBackend {
+    #[must_use]
     pub fn resolve_path(&self) -> PathBuf {
         match self {
             Self::FileBacked(path) => path.clone(),
@@ -126,21 +127,25 @@ impl ShmSegment {
     }
 
     #[inline]
+    #[must_use]
     pub fn as_ptr(&self) -> *mut u8 {
         self.ptr
     }
 
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.len
     }
 
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     #[inline]
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }

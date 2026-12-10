@@ -11,7 +11,8 @@ const NUM_SHARDS: usize = 16;
 fn get_shard_index<H: Hash>(key: &H) -> usize {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
-    (hasher.finish() as usize) % NUM_SHARDS
+    // The remainder is below NUM_SHARDS, so it always fits in a usize.
+    usize::try_from(hasher.finish() % NUM_SHARDS as u64).unwrap_or_default()
 }
 
 struct LruShard<K, V> {
@@ -172,7 +173,7 @@ impl std::fmt::Debug for CacheManager {
             .field("l1_graph_len", &self.l1_graph.total_len())
             .field("l1_bitemporal_len", &self.l1_bitemporal.total_len())
             .field("l2_len", &self.l2.total_len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -380,11 +381,7 @@ impl CacheManager {
         let misses = self.misses.load(Ordering::Relaxed);
         let total = l1_hits + l2_hits + misses;
 
-        let hit_ratio = if total > 0 {
-            (l1_hits + l2_hits) as f64 / total as f64
-        } else {
-            0.0
-        };
+        let hit_ratio = lilia_core::numeric::ratio(l1_hits + l2_hits, total);
 
         let l1_entries = self.l1_json.total_len()
             + self.l1_kv.total_len()

@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::storage::{normalize_limit, parse_version, validate_name};
+
+/// 2^63 as `f64`: integral values in `[-2^63, 2^63)` convert to `i64` exactly.
+const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
 use crate::Database;
 use lilia_core::json::BinaryDoc;
 pub use lilia_core::DictStats;
@@ -339,7 +342,7 @@ impl Database {
         // Fast path: L1 Cache Hit (0.00 ms)
         if let Some(cached) = self.cache.get_json(space, id) {
             if let Some(ref prefetcher) = self.prefetcher {
-                prefetcher.on_access(lilia_core::AccessTarget::json(space, id));
+                prefetcher.on_access(&lilia_core::AccessTarget::json(space, id));
             }
             return Ok(Some((*cached).clone()));
         }
@@ -375,9 +378,8 @@ impl Database {
                     .state
                     .as_ref()
                     .map(|(aligned, seq, _)| {
-                        let archived = unsafe {
-                            lilia_core::json::access_archived_doc_unchecked(aligned)
-                        };
+                        let archived =
+                            unsafe { lilia_core::json::access_archived_doc_unchecked(aligned) };
                         let mut v = archived.to_serde();
                         let _ = lilia_core::decrypt_json_fields(
                             &mut v,
@@ -417,7 +419,7 @@ impl Database {
         stmt.reset()?;
 
         if let Some(ref prefetcher) = self.prefetcher {
-            prefetcher.on_access(lilia_core::AccessTarget::json(space, id));
+            prefetcher.on_access(&lilia_core::AccessTarget::json(space, id));
         }
 
         Ok(entry)
@@ -440,7 +442,7 @@ impl Database {
                 lilia_core::security::PolicyAction::Insert
                 | lilia_core::security::PolicyAction::Update
                 | lilia_core::security::PolicyAction::Delete => np.policy.action.applies_to_write(),
-                _ => true,
+                lilia_core::security::PolicyAction::All => true,
             };
             if !applies {
                 continue;
@@ -505,9 +507,8 @@ impl Database {
         {
             return match cell.value.state {
                 Some((ref aligned, _, _)) => {
-                    let archived = unsafe {
-                        lilia_core::json::access_archived_doc_unchecked(aligned)
-                    };
+                    let archived =
+                        unsafe { lilia_core::json::access_archived_doc_unchecked(aligned) };
                     Ok(Some(f(archived)))
                 }
                 None => Ok(None),
@@ -794,9 +795,8 @@ impl Database {
             }
             match snap.value.state {
                 Some((ref aligned, seq, _)) => {
-                    let archived = unsafe {
-                        lilia_core::json::access_archived_doc_unchecked(aligned)
-                    };
+                    let archived =
+                        unsafe { lilia_core::json::access_archived_doc_unchecked(aligned) };
                     let mut val = archived.to_serde();
                     let _ = lilia_core::decrypt_json_fields(
                         &mut val,
@@ -1276,7 +1276,7 @@ impl Database {
         if !self.autotune.records(&self.catalog, space) {
             return self.json_find_traced(space, query, after_id, limit);
         }
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let (entries, trace) = self.json_find_traced(space, query, after_id, limit)?;
         self.autotune
             .record_find(space, query, &trace, entries.len(), started.elapsed());
@@ -1999,15 +1999,15 @@ pub(crate) fn apply_document_update(
                         if let Some(factor) = factor_val.as_f64() {
                             if let Some(target) = get_field_mut(doc, field) {
                                 if let Some(n) = target.as_i64() {
-                                    let res = (n as f64) * factor;
-                                    if res.fract() == 0.0
-                                        && res <= i64::MAX as f64
-                                        && res >= i64::MIN as f64
+                                    let res = lilia_core::numeric::approx_f64_signed(n) * factor;
+                                    // Integral products inside the i64 range stay integers.
+                                    *target = if res.fract() == 0.0
+                                        && (-TWO_POW_63..TWO_POW_63).contains(&res)
                                     {
-                                        *target = serde_json::json!(res as i64);
+                                        serde_json::json!(lilia_core::numeric::round_to_i64(res))
                                     } else {
-                                        *target = serde_json::json!(res);
-                                    }
+                                        serde_json::json!(res)
+                                    };
                                 } else if let Some(f) = target.as_f64() {
                                     *target = serde_json::json!(f * factor);
                                 }

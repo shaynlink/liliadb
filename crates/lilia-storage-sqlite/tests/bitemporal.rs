@@ -3,6 +3,10 @@ use lilia_storage_sqlite::{Database, DatabaseOptions};
 use serde_json::json;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_bitemporal_exact_insurance_contract_scenario() {
     let temp_dir = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseOptions::durable(

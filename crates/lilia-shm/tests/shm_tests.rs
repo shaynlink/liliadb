@@ -200,7 +200,15 @@ fn test_shm_concurrent_readers_and_writer() {
     }
 }
 
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq))]
 struct UserProfile {
     pub name: String,
@@ -313,8 +321,14 @@ fn test_shm_phase3_archived_json_view_and_extractors() {
             .and_then(|n| n.as_str()),
         Some("Ada Lovelace")
     );
-    assert_eq!(view.extract("/customer/vip").and_then(|v| v.as_bool()), Some(true));
-    assert_eq!(view.extract("tags.1").and_then(|t| t.as_str()), Some("priority"));
+    assert_eq!(
+        view.extract("/customer/vip").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        view.extract("tags.1").and_then(|t| t.as_str()),
+        Some("priority")
+    );
 
     // 4. In-situ zero-copy typed extractors on ShmReader
     assert_eq!(
@@ -385,7 +399,7 @@ fn test_nanosecond_comparison_metrics() {
         black_box(email);
     }
     let serde_duration = start.elapsed();
-    let serde_ns_per_op = serde_duration.as_nanos() as f64 / ITERS as f64;
+    let serde_ns_per_op = serde_duration.as_nanos() as f64 / f64::from(ITERS);
 
     // 2. rkyv unchecked 0ns
     let start = Instant::now();
@@ -396,12 +410,12 @@ fn test_nanosecond_comparison_metrics() {
         black_box(email);
     }
     let rkyv_duration = start.elapsed();
-    let rkyv_ns_per_op = rkyv_duration.as_nanos() as f64 / ITERS as f64;
+    let rkyv_ns_per_op = rkyv_duration.as_nanos() as f64 / f64::from(ITERS);
 
     println!("\n========================================================");
     println!(">>> MICRO-BENCHMARK: 100,000 ITERATIONS COMPARISON <<<");
-    println!("serde_json latency : {:.2} ns / op", serde_ns_per_op);
-    println!("rkyv 0-ns latency  : {:.2} ns / op", rkyv_ns_per_op);
+    println!("serde_json latency : {serde_ns_per_op:.2} ns / op");
+    println!("rkyv 0-ns latency  : {rkyv_ns_per_op:.2} ns / op");
     println!(
         "Speedup factor     : {:.1}x FASTER",
         serde_ns_per_op / rkyv_ns_per_op

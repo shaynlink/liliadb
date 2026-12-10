@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::fle::cipher::{decrypt_gcm, decrypt_siv, encrypt_gcm, encrypt_siv};
 use crate::fle::keys::KeyRegistry;
-use crate::fle::policy::{FieldCipherAlgorithm, FlePolicy};
+use crate::fle::policy::{FieldCipherAlgorithm, FieldEncryptionRule, FlePolicy};
 use crate::{ErrorCode, LiliaError, Result};
 
 pub const ENC_PREFIX: &str = "ENC:";
@@ -112,6 +112,93 @@ fn get_field_mut<'a>(val: &'a mut Value, path: &str) -> Option<&'a mut Value> {
     }
 }
 
+/// Encrypts one field value as `rule` requires, returning the envelope ciphertext.
+fn encrypt_field(
+    rule: &FieldEncryptionRule,
+    norm_path: &str,
+    value: &Value,
+    keys: &KeyRegistry,
+) -> Result<Vec<u8>> {
+    let randomized = match rule.algorithm {
+        FieldCipherAlgorithm::RandomizedGcm => true,
+        FieldCipherAlgorithm::DeterministicSiv => false,
+        FieldCipherAlgorithm::HomomorphicPaillier => {
+            return encrypt_paillier_field(rule, value, keys);
+        }
+    };
+    let key_material = keys.get_key(&rule.key_id).ok_or_else(|| {
+        LiliaError::new(
+            ErrorCode::Unauthorized,
+            format!(
+                "cannot encrypt field '{}': compartment key '{}' is locked or not found",
+                rule.path, rule.key_id
+            ),
+            false,
+        )
+    })?;
+    let plain_bytes = serde_json::to_vec(value).map_err(|e| {
+        LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("failed to serialize field '{}' to json: {e}", rule.path),
+            false,
+        )
+    })?;
+    let ad = rule.bind_path_as_ad.then_some(norm_path.as_bytes());
+    if randomized {
+        encrypt_gcm(&plain_bytes, key_material.gcm_key(), ad)
+    } else {
+        encrypt_siv(&plain_bytes, key_material.siv_key(), ad)
+    }
+}
+
+/// Encrypts a numeric field (or a numeric string) with the compartment's Paillier key.
+fn encrypt_paillier_field(
+    rule: &FieldEncryptionRule,
+    value: &Value,
+    keys: &KeyRegistry,
+) -> Result<Vec<u8>> {
+    let pk = keys.get_paillier_public(&rule.key_id).ok_or_else(|| {
+        LiliaError::new(
+            ErrorCode::Unauthorized,
+            format!(
+                "cannot encrypt field '{}': Paillier public key for compartment '{}' not found",
+                rule.path, rule.key_id
+            ),
+            false,
+        )
+    })?;
+    let ct = if let Some(i) = value.as_i64() {
+        crate::fle::paillier::encrypt_i64(&pk, i)
+    } else if let Some(f) = value.as_f64() {
+        crate::fle::paillier::encrypt_f64(&pk, f, 2)
+    } else if let Some(s) = value.as_str() {
+        if let Ok(i) = s.parse::<i64>() {
+            crate::fle::paillier::encrypt_i64(&pk, i)
+        } else if let Ok(f) = s.parse::<f64>() {
+            crate::fle::paillier::encrypt_f64(&pk, f, 2)
+        } else {
+            return Err(LiliaError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "field '{}' value '{}' cannot be parsed as numeric for Paillier encryption",
+                    rule.path, s
+                ),
+                false,
+            ));
+        }
+    } else {
+        return Err(LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "field '{}' must be a numeric value for Paillier encryption",
+                rule.path
+            ),
+            false,
+        ));
+    };
+    Ok(ct.to_bytes())
+}
+
 /// Applies Field-Level Encryption to the specified fields of a JSON document.
 ///
 /// Plaintext field values are encrypted according to `policy` and replaced with
@@ -131,101 +218,7 @@ pub fn encrypt_json_fields(doc: &mut Value, policy: &FlePolicy, keys: &KeyRegist
                 }
             }
 
-            let cipher_bytes = match rule.algorithm {
-                FieldCipherAlgorithm::RandomizedGcm => {
-                    let key_material = keys.get_key(&rule.key_id).ok_or_else(|| {
-                        LiliaError::new(
-                            ErrorCode::Unauthorized,
-                            format!(
-                                "cannot encrypt field '{}': compartment key '{}' is locked or not found",
-                                rule.path, rule.key_id
-                            ),
-                            false,
-                        )
-                    })?;
-                    let plain_bytes = serde_json::to_vec(target).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::InvalidInput,
-                            format!("failed to serialize field '{}' to json: {e}", rule.path),
-                            false,
-                        )
-                    })?;
-                    let ad = if rule.bind_path_as_ad {
-                        Some(norm_path.as_bytes())
-                    } else {
-                        None
-                    };
-                    encrypt_gcm(&plain_bytes, key_material.gcm_key(), ad)?
-                }
-                FieldCipherAlgorithm::DeterministicSiv => {
-                    let key_material = keys.get_key(&rule.key_id).ok_or_else(|| {
-                        LiliaError::new(
-                            ErrorCode::Unauthorized,
-                            format!(
-                                "cannot encrypt field '{}': compartment key '{}' is locked or not found",
-                                rule.path, rule.key_id
-                            ),
-                            false,
-                        )
-                    })?;
-                    let plain_bytes = serde_json::to_vec(target).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::InvalidInput,
-                            format!("failed to serialize field '{}' to json: {e}", rule.path),
-                            false,
-                        )
-                    })?;
-                    let ad = if rule.bind_path_as_ad {
-                        Some(norm_path.as_bytes())
-                    } else {
-                        None
-                    };
-                    encrypt_siv(&plain_bytes, key_material.siv_key(), ad)?
-                }
-                FieldCipherAlgorithm::HomomorphicPaillier => {
-                    let pk = keys.get_paillier_public(&rule.key_id).ok_or_else(|| {
-                        LiliaError::new(
-                            ErrorCode::Unauthorized,
-                            format!(
-                                "cannot encrypt field '{}': Paillier public key for compartment '{}' not found",
-                                rule.path, rule.key_id
-                            ),
-                            false,
-                        )
-                    })?;
-                    let ct = if let Some(i) = target.as_i64() {
-                        crate::fle::paillier::encrypt_i64(&pk, i)
-                    } else if let Some(f) = target.as_f64() {
-                        crate::fle::paillier::encrypt_f64(&pk, f, 2)
-                    } else if let Some(s) = target.as_str() {
-                        if let Ok(i) = s.parse::<i64>() {
-                            crate::fle::paillier::encrypt_i64(&pk, i)
-                        } else if let Ok(f) = s.parse::<f64>() {
-                            crate::fle::paillier::encrypt_f64(&pk, f, 2)
-                        } else {
-                            return Err(LiliaError::new(
-                                ErrorCode::InvalidInput,
-                                format!(
-                                    "field '{}' value '{}' cannot be parsed as numeric for Paillier encryption",
-                                    rule.path, s
-                                ),
-                                false,
-                            ));
-                        }
-                    } else {
-                        return Err(LiliaError::new(
-                            ErrorCode::InvalidInput,
-                            format!(
-                                "field '{}' must be a numeric value for Paillier encryption",
-                                rule.path
-                            ),
-                            false,
-                        ));
-                    };
-                    ct.to_bytes()
-                }
-            };
-
+            let cipher_bytes = encrypt_field(rule, norm_path, target, keys)?;
             let envelope_str =
                 EncryptedEnvelope::new(rule.algorithm, &rule.key_id, cipher_bytes).encode();
             *target = Value::String(envelope_str);
@@ -266,121 +259,103 @@ fn decrypt_value_recursive(
             Ok(())
         }
         Value::String(s) => {
-            if !s.starts_with(ENC_PREFIX) {
-                return Ok(());
-            }
-
-            let Some(env) = EncryptedEnvelope::parse(s) else {
+            let Some(env) = s
+                .starts_with(ENC_PREFIX)
+                .then(|| EncryptedEnvelope::parse(s))
+                .flatten()
+            else {
                 return Ok(());
             };
-
             if env.algorithm == FieldCipherAlgorithm::HomomorphicPaillier {
-                let Some(sk) = keys.get_paillier_private(&env.key_id) else {
-                    match mode {
-                        DecryptionMode::Tolerant => return Ok(()),
-                        DecryptionMode::Strict => {
-                            return Err(LiliaError::new(
-                                ErrorCode::Unauthorized,
-                                format!(
-                                    "compartment '{}' Paillier private key is locked",
-                                    env.key_id
-                                ),
-                                false,
-                            ));
-                        }
-                        DecryptionMode::Redact => {
-                            *val = Value::Null;
-                            return Ok(());
-                        }
-                    }
-                };
-                let Some(pk) = keys.get_paillier_public(&env.key_id) else {
-                    match mode {
-                        DecryptionMode::Tolerant => return Ok(()),
-                        DecryptionMode::Strict => {
-                            return Err(LiliaError::new(
-                                ErrorCode::Unauthorized,
-                                format!(
-                                    "compartment '{}' Paillier public key is missing",
-                                    env.key_id
-                                ),
-                                false,
-                            ));
-                        }
-                        DecryptionMode::Redact => {
-                            *val = Value::Null;
-                            return Ok(());
-                        }
-                    }
-                };
-
-                let ct = crate::fle::paillier::PaillierCiphertext::from_bytes(&env.ciphertext)?;
-                if ct.scale() == 0 {
-                    let int_val = crate::fle::paillier::decrypt_i64(&sk, &pk, &ct)?;
-                    *val = Value::Number(serde_json::Number::from(int_val));
-                } else {
-                    let float_val = crate::fle::paillier::decrypt_f64(&sk, &pk, &ct)?;
-                    *val =
-                        serde_json::Number::from_f64(float_val).map_or(Value::Null, Value::Number);
-                }
-                return Ok(());
+                decrypt_paillier_field(val, &env, keys, mode)
+            } else {
+                decrypt_symmetric_field(val, &env, field_name, keys, mode)
             }
-
-            let Some(key_material) = keys.get_key(&env.key_id) else {
-                match mode {
-                    DecryptionMode::Tolerant => return Ok(()),
-                    DecryptionMode::Strict => {
-                        return Err(LiliaError::new(
-                            ErrorCode::Unauthorized,
-                            format!("compartment '{}' is locked", env.key_id),
-                            false,
-                        ));
-                    }
-                    DecryptionMode::Redact => {
-                        *val = Value::Null;
-                        return Ok(());
-                    }
-                }
-            };
-
-            let ad_cand = field_name.map(str::as_bytes);
-
-            let decrypted_bytes = match env.algorithm {
-                FieldCipherAlgorithm::RandomizedGcm => {
-                    // Try with field name AD first, then without AD if failed
-                    if let Some(ad) = ad_cand {
-                        decrypt_gcm(&env.ciphertext, key_material.gcm_key(), Some(ad)).or_else(
-                            |_| decrypt_gcm(&env.ciphertext, key_material.gcm_key(), None),
-                        )?
-                    } else {
-                        decrypt_gcm(&env.ciphertext, key_material.gcm_key(), None)?
-                    }
-                }
-                FieldCipherAlgorithm::DeterministicSiv => {
-                    if let Some(ad) = ad_cand {
-                        decrypt_siv(&env.ciphertext, key_material.siv_key(), Some(ad)).or_else(
-                            |_| decrypt_siv(&env.ciphertext, key_material.siv_key(), None),
-                        )?
-                    } else {
-                        decrypt_siv(&env.ciphertext, key_material.siv_key(), None)?
-                    }
-                }
-                FieldCipherAlgorithm::HomomorphicPaillier => unreachable!(),
-            };
-
-            let restored_val: Value = serde_json::from_slice(&decrypted_bytes).map_err(|e| {
-                LiliaError::new(
-                    ErrorCode::Corrupt,
-                    format!("failed to deserialize decrypted field to json: {e}"),
-                    false,
-                )
-            })?;
-
-            *val = restored_val;
-            Ok(())
         }
         _ => Ok(()),
     }
+}
+
+/// Applies `mode` to a field whose decryption key is unavailable: keep the
+/// ciphertext, fail with `Unauthorized`, or replace the field with `null`.
+fn on_missing_key(val: &mut Value, mode: DecryptionMode, message: String) -> Result<()> {
+    match mode {
+        DecryptionMode::Tolerant => Ok(()),
+        DecryptionMode::Strict => Err(LiliaError::new(ErrorCode::Unauthorized, message, false)),
+        DecryptionMode::Redact => {
+            *val = Value::Null;
+            Ok(())
+        }
+    }
+}
+
+/// Replaces a Paillier envelope with the decrypted number.
+fn decrypt_paillier_field(
+    val: &mut Value,
+    env: &EncryptedEnvelope,
+    keys: &KeyRegistry,
+    mode: DecryptionMode,
+) -> Result<()> {
+    let Some(sk) = keys.get_paillier_private(&env.key_id) else {
+        let message = format!(
+            "compartment '{}' Paillier private key is locked",
+            env.key_id
+        );
+        return on_missing_key(val, mode, message);
+    };
+    let Some(pk) = keys.get_paillier_public(&env.key_id) else {
+        let message = format!(
+            "compartment '{}' Paillier public key is missing",
+            env.key_id
+        );
+        return on_missing_key(val, mode, message);
+    };
+
+    let ct = crate::fle::paillier::PaillierCiphertext::from_bytes(&env.ciphertext)?;
+    if ct.scale() == 0 {
+        let int_val = crate::fle::paillier::decrypt_i64(&sk, &pk, &ct)?;
+        *val = Value::Number(serde_json::Number::from(int_val));
+    } else {
+        let float_val = crate::fle::paillier::decrypt_f64(&sk, &pk, &ct)?;
+        *val = serde_json::Number::from_f64(float_val).map_or(Value::Null, Value::Number);
+    }
+    Ok(())
+}
+
+/// Replaces an AES-GCM or AES-SIV envelope with the decrypted JSON value. The
+/// field name is tried as associated data first, then no associated data.
+fn decrypt_symmetric_field(
+    val: &mut Value,
+    env: &EncryptedEnvelope,
+    field_name: Option<&str>,
+    keys: &KeyRegistry,
+    mode: DecryptionMode,
+) -> Result<()> {
+    let Some(key_material) = keys.get_key(&env.key_id) else {
+        let message = format!("compartment '{}' is locked", env.key_id);
+        return on_missing_key(val, mode, message);
+    };
+
+    let decrypt = |ad: Option<&[u8]>| {
+        if env.algorithm == FieldCipherAlgorithm::RandomizedGcm {
+            decrypt_gcm(&env.ciphertext, key_material.gcm_key(), ad)
+        } else {
+            decrypt_siv(&env.ciphertext, key_material.siv_key(), ad)
+        }
+    };
+    let decrypted_bytes = match field_name {
+        Some(name) => decrypt(Some(name.as_bytes())).or_else(|_| decrypt(None))?,
+        None => decrypt(None)?,
+    };
+
+    *val = serde_json::from_slice(&decrypted_bytes).map_err(|e| {
+        LiliaError::new(
+            ErrorCode::Corrupt,
+            format!("failed to deserialize decrypted field to json: {e}"),
+            false,
+        )
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

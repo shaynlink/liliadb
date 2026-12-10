@@ -1,8 +1,8 @@
 node_modules/
-/target/
+target/
 /.nx/
 dist/
-release/
+build/
 
 # Databases and WAL files
 *.lilia
@@ -20,14 +20,23 @@ release/
 *.node
 
 # Release and package distributions
+release/
 *.tgz
 *.tar.gz
-release/
+
+# Apple framework build outputs (produced by tools/mobile/build-apple.sh)
+*.xcframework/
+*.xcframework.zip
 
 # Test staging and handshake flags
 *.staged
 *.ready
 *.confirmed
+
+# Fuzzing outputs (cargo-fuzz)
+fuzz/artifacts/
+fuzz/corpus/
+fuzz/coverage/
 
 # OS and runtime artifacts
 .DS_Store
@@ -35,6 +44,12 @@ Thumbs.db
 *.swp
 *~
 deno.lock
+
+# Dart/Flutter artifacts (pubspec.lock is not committed for packages)
+.dart_tool/
+packages/flutter/pubspec.lock
+
+# Android/Gradle artifacts
 .gradle/
 *.gradle/
 
@@ -46,12 +61,6 @@ __pycache__/
 .pytest_cache/
 .coverage
 .venv/
-dist/
-build/
 
-# Android/Gradle artifacts
-.gradle/
-*.gradle/
-
-#Ignore vscode AI rules
+# VS Code AI rules
 .github/instructions/codacy.instructions.md

@@ -19,7 +19,7 @@ fn test_physical_write_telemetry_tracking() {
         batch.push(BatchOperation::JsonPut {
             space: "mobile_events".into(),
             id: format!("evt_{i}"),
-            value: json!({ "event": "tap", "coord": [120, 340], "timestamp": 123456789 }),
+            value: json!({ "event": "tap", "coord": [120, 340], "timestamp": 123_456_789 }),
             if_version: None,
         });
     }

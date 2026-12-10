@@ -41,7 +41,7 @@ impl<'a> ShmArena<'a> {
     pub fn slice(&self, offset: usize, len: usize) -> Result<&'a [u8]> {
         if offset
             .checked_add(len)
-            .map_or(true, |end| end > self.capacity)
+            .is_none_or(|end| end > self.capacity)
         {
             return Err(ShmError::CapacityExceeded {
                 needed: offset + len,
@@ -100,11 +100,13 @@ impl<'a> ShmArena<'a> {
     }
 
     #[inline]
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.capacity
     }
 
     #[inline]
+    #[must_use]
     pub fn allocated_bytes(&self) -> usize {
         self.alloc_head.load(Ordering::Relaxed) as usize
     }

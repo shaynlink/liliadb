@@ -506,6 +506,9 @@ impl<'a> JsonCollection<'a> {
     }
 
     /// Computes the Poseidon commitment anchor for a document's values and salt.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::Storage` if the document does not exist or cannot be read.
     #[cfg(feature = "zk")]
     pub fn zk_commit(&self, id: &str, salt: Option<&str>) -> Result<String> {
         let entry = self.get(id)?.ok_or_else(|| {
@@ -541,6 +544,10 @@ impl<'a> JsonCollection<'a> {
 
     /// Generates a Zero-Knowledge Proof (zk-SNARK) certifying conditions on the document
     /// without disclosing its exact values.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::Storage` if the document does not exist, its fields do not
+    /// fit the circuit, or proving fails.
     #[cfg(feature = "zk")]
     pub fn zk_prove(
         &self,

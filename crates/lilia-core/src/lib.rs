@@ -23,6 +23,7 @@ pub mod json_patch;
 pub mod ledger;
 pub mod levenshtein;
 pub mod markov;
+pub mod numeric;
 pub mod parity;
 pub mod phonetic;
 pub mod quantization;
@@ -163,14 +164,14 @@ pub use timeseries::{
 };
 pub use types::{
     ArchivedBatchOperation, ArchivedMutationResult, BatchOperation, BitemporalEntry, BranchDiff,
-    CentralityType, CheckpointStats, ComponentType,
-    CypherResult, DatabaseEvent, DictStats, Direction, Durability, FtsFuzzyHit, FtsFuzzyOptions,
-    FtsHit, FtsPhoneticHit, FtsSuggestion, GraphEdge, GraphNode, HlcMutationOutcome, HlcRecord,
-    HnswConfig, HybridHit, ImpactAnalysis, IndexOptions, JsonEntry, JsonIndexInfo,
-    JsonRevisionInfo, KvEntry, LiveQueryDiff, MaterializedViewInfo, MergeResult, MergeStrategy,
-    MutationResult, NodeScore, PageRankConfig, PathEdge, PhoneticAlgorithm, RedoResult,
-    ResourceProfile, SqlQueryResult, TableDiff, TableStorageStat, UndoEntry, UndoResult,
-    VectorElementType, VectorHit, VectorIndexInfo, VectorMetric, Version, WeightedPath,
+    CentralityType, CheckpointStats, ComponentType, CypherResult, DatabaseEvent, DictStats,
+    Direction, Durability, FtsFuzzyHit, FtsFuzzyOptions, FtsHit, FtsPhoneticHit, FtsSuggestion,
+    GraphEdge, GraphNode, HlcMutationOutcome, HlcRecord, HnswConfig, HybridHit, ImpactAnalysis,
+    IndexOptions, JsonEntry, JsonIndexInfo, JsonRevisionInfo, KvEntry, LiveQueryDiff,
+    MaterializedViewInfo, MergeResult, MergeStrategy, MutationResult, NodeScore, PageRankConfig,
+    PathEdge, PhoneticAlgorithm, RedoResult, ResourceProfile, SqlQueryResult, TableDiff,
+    TableStorageStat, UndoEntry, UndoResult, VectorElementType, VectorHit, VectorIndexInfo,
+    VectorMetric, Version, WeightedPath,
 };
 pub use wear::{FlashWearTelemetry, FlashWearTier, FlashWearTracker, WearLevelingPolicy};
 pub use zero_copy::{

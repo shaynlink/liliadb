@@ -22,8 +22,7 @@ pub const PROTOCOL_MINOR: u16 = 2;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct Request {
@@ -36,8 +35,7 @@ pub struct Request {
 }
 
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -536,8 +534,7 @@ pub enum Operation {
 
 /// Decentralized P2P Set Reconciliation protocol messages using Strata Estimators and IBFs.
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -568,8 +565,7 @@ pub enum P2pSyncMessage {
 }
 
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct Response {
@@ -578,8 +574,7 @@ pub struct Response {
 }
 
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -609,14 +604,20 @@ pub enum ResponseValue {
     Event(DatabaseEvent),
     CrdtCounter(i64),
     CrdtSet(Vec<String>),
-    CrdtJson(#[rkyv(with = rkyv::with::Map<lilia_core::zero_copy::AsJsonString>)] Option<serde_json::Value>),
+    CrdtJson(
+        #[rkyv(with = rkyv::with::Map<lilia_core::zero_copy::AsJsonString>)]
+        Option<serde_json::Value>,
+    ),
     Bool(bool),
     F64(f64),
     Usize(usize),
     U64(u64),
     CheckpointStats(CheckpointStats),
     TableStorageStats(Vec<TableStorageStat>),
-    JsonExtracted(#[rkyv(with = rkyv::with::Map<lilia_core::zero_copy::AsJsonString>)] Option<serde_json::Value>),
+    JsonExtracted(
+        #[rkyv(with = rkyv::with::Map<lilia_core::zero_copy::AsJsonString>)]
+        Option<serde_json::Value>,
+    ),
     JsonValue(#[rkyv(with = lilia_core::zero_copy::AsJsonString)] serde_json::Value),
     JsonRevisions(Vec<JsonRevisionInfo>),
     DictStats(DictStats),
@@ -653,41 +654,99 @@ pub enum ResponseValue {
     ReconciliationSummary(ReconciliationSummary),
 }
 
+/// Bytes in the big-endian `u32` length prefix that precedes every frame payload.
+pub const FRAME_HEADER_BYTES: usize = 4;
+
+fn invalid_data(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+fn check_payload_length(length: usize) -> io::Result<()> {
+    if length == 0 || length > MAX_FRAME_BYTES {
+        return Err(invalid_data("invalid frame length"));
+    }
+    Ok(())
+}
+
+fn deserialize_aligned<T>(payload: &[u8]) -> io::Result<T>
+where
+    T: rkyv::Archive,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>>
+        + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+{
+    rkyv::from_bytes::<T, rkyv::rancor::Error>(payload).map_err(invalid_data)
+}
+
+/// Serialize `value` into one complete frame: the big-endian `u32` payload
+/// length followed by the rkyv payload.
+///
+/// # Errors
+/// Returns an I/O error when serialization fails or the payload exceeds [`MAX_FRAME_BYTES`].
+pub fn encode_frame<T>(value: &T) -> io::Result<Vec<u8>>
+where
+    T: for<'a> rkyv::Serialize<
+        rkyv::api::high::HighSerializer<
+            rkyv::util::AlignedVec,
+            rkyv::ser::allocator::ArenaHandle<'a>,
+            rkyv::rancor::Error,
+        >,
+    >,
+{
+    let payload = rkyv::to_bytes::<rkyv::rancor::Error>(value).map_err(invalid_data)?;
+    if payload.len() > MAX_FRAME_BYTES {
+        return Err(invalid_data("frame exceeds size limit"));
+    }
+    let length =
+        u32::try_from(payload.len()).map_err(|_| invalid_data("frame exceeds u32 length"))?;
+    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+/// Validate and deserialize one frame payload, i.e. the bytes that follow the
+/// length prefix.
+///
+/// The payload is copied into a 16-byte aligned buffer before validation, so it
+/// may come from any byte slice, such as a socket buffer owned by a foreign runtime.
+///
+/// # Errors
+/// Returns an I/O error for empty, oversized, or malformed payloads.
+pub fn decode_frame_payload<T>(payload: &[u8]) -> io::Result<T>
+where
+    T: rkyv::Archive,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>>
+        + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+{
+    check_payload_length(payload.len())?;
+    let mut buffer = rkyv::util::AlignedVec::<16>::with_capacity(payload.len());
+    buffer.extend_from_slice(payload);
+    deserialize_aligned(&buffer)
+}
+
 /// Decode one size-prefixed zero-copy rkyv frame into an owned value.
 ///
 /// # Errors
 /// Returns an I/O error for truncated, oversized, empty, or malformed frames.
-pub async fn read_frame<T>(
-    stream: &mut (impl AsyncRead + Unpin),
-) -> io::Result<T>
+pub async fn read_frame<T>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<T>
 where
     T: rkyv::Archive,
-    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<
-            rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>,
-        > + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>>
+        + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
 {
     let length = stream.read_u32().await? as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid frame length",
-        ));
-    }
+    check_payload_length(length)?;
     let mut buffer = rkyv::util::AlignedVec::<16>::with_capacity(length);
     buffer.resize(length, 0);
     stream.read_exact(&mut buffer).await?;
-    rkyv::from_bytes::<T, rkyv::rancor::Error>(&buffer)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+    deserialize_aligned(&buffer)
 }
 
 /// Encode and write one size-prefixed zero-copy rkyv frame.
 ///
 /// # Errors
 /// Returns an I/O error when serialization or writing fails, or when the frame is oversized.
-pub async fn write_frame<T>(
-    stream: &mut (impl AsyncWrite + Unpin),
-    value: &T,
-) -> io::Result<()>
+pub async fn write_frame<T>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> io::Result<()>
 where
     T: for<'a> rkyv::Serialize<
         rkyv::api::high::HighSerializer<
@@ -717,18 +776,7 @@ where
         >,
     >,
 {
-    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(value)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "frame exceeds size limit",
-        ));
-    }
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame exceeds u32 length"))?;
-    stream.write_u32(length).await?;
-    stream.write_all(&bytes).await?;
+    stream.write_all(&encode_frame(value)?).await?;
     stream.flush().await
 }
 
@@ -744,22 +792,15 @@ pub async fn read_archived_frame<'a, T>(
 ) -> io::Result<&'a T::Archived>
 where
     T: rkyv::Archive,
-    T::Archived: 'a + for<'b> rkyv::bytecheck::CheckBytes<
-        rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>,
-    >,
+    T::Archived: 'a
+        + for<'b> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>>,
 {
     let length = stream.read_u32().await? as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid frame length",
-        ));
-    }
+    check_payload_length(length)?;
     buffer.clear();
     buffer.resize(length, 0);
     stream.read_exact(buffer).await?;
-    rkyv::access::<T::Archived, rkyv::rancor::Error>(buffer)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+    rkyv::access::<T::Archived, rkyv::rancor::Error>(buffer).map_err(invalid_data)
 }
 
 /// 0-nanosecond unchecked read of an archived frame from trusted local IPC stream.
@@ -779,12 +820,7 @@ where
     T::Archived: 'a,
 {
     let length = stream.read_u32().await? as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid frame length",
-        ));
-    }
+    check_payload_length(length)?;
     buffer.clear();
     buffer.resize(length, 0);
     stream.read_exact(buffer).await?;

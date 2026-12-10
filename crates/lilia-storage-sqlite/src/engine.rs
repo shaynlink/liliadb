@@ -4,7 +4,8 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
 use lilia_sqlite_native::NativeBackup;
@@ -800,7 +801,9 @@ pub(crate) fn op_collection(op: &BatchOperation) -> (lilia_core::CollectionKind,
         BatchOperation::JsonPut { space, .. }
         | BatchOperation::JsonPutRaw { space, .. }
         | BatchOperation::JsonPutHlc { space, .. }
-        | BatchOperation::JsonDelete { space, .. } => (CollectionKind::Json, space.as_str()),
+        | BatchOperation::JsonDelete { space, .. }
+        | BatchOperation::BitemporalPut { space, .. }
+        | BatchOperation::BitemporalDelete { space, .. } => (CollectionKind::Json, space.as_str()),
         BatchOperation::GraphSetNode { graph, .. }
         | BatchOperation::GraphDeleteNode { graph, .. }
         | BatchOperation::GraphAddEdge { graph, .. }
@@ -820,8 +823,6 @@ pub(crate) fn op_collection(op: &BatchOperation) -> (lilia_core::CollectionKind,
         | BatchOperation::CrdtJsonSetField { space, .. }
         | BatchOperation::CrdtJsonDeleteField { space, .. }
         | BatchOperation::CrdtJsonMerge { space, .. } => (CollectionKind::Crdt, space.as_str()),
-        BatchOperation::BitemporalPut { space, .. }
-        | BatchOperation::BitemporalDelete { space, .. } => (CollectionKind::Json, space.as_str()),
     }
 }
 
@@ -1163,7 +1164,9 @@ impl Database {
         }
 
         let parity_manager = if let Some(parity_cfg) = options.parity_config {
-            if !crate::storage::is_uri_or_memory(&options.path) {
+            if crate::storage::is_uri_or_memory(&options.path) {
+                None
+            } else {
                 let mgr = Arc::new(crate::parity::ParityManager::new(
                     &options.path,
                     parity_cfg,
@@ -1172,8 +1175,6 @@ impl Database {
                     let _ = mgr.auto_repair_database();
                 }
                 Some(mgr)
-            } else {
-                None
             }
         } else {
             None
@@ -1226,7 +1227,7 @@ impl Database {
                 &options.path,
                 options.cache.clone(),
                 Arc::clone(&cache),
-                Arc::clone(&options.codec),
+                &options.codec,
                 restored_markov,
             )
             .ok()
@@ -1410,14 +1411,12 @@ impl Database {
 
         let occ_manager = Arc::new(crate::occ::OccManager::new(options.occ_options));
 
-        let energy_profile = options
-            .energy_profile
-            .unwrap_or_else(|| match options.profile {
-                ResourceProfile::Constrained => lilia_core::DeviceEnergyProfile::Smartwatch,
-                ResourceProfile::Mobile | ResourceProfile::Server => {
-                    lilia_core::DeviceEnergyProfile::Smartphone
-                }
-            });
+        let energy_profile = options.energy_profile.unwrap_or(match options.profile {
+            ResourceProfile::Constrained => lilia_core::DeviceEnergyProfile::Smartwatch,
+            ResourceProfile::Mobile | ResourceProfile::Server => {
+                lilia_core::DeviceEnergyProfile::Smartphone
+            }
+        });
         let energy_profiler = Arc::new(std::sync::RwLock::new(
             crate::energy::BatteryAwareProfiler::new(
                 energy_profile,
@@ -1484,6 +1483,7 @@ impl Database {
     }
 
     /// Create a lightweight standalone reader for secondary processes (widgets, daemons).
+    #[must_use]
     pub fn shm_reader(&self) -> Option<lilia_shm::ShmReader> {
         self.shm_engine
             .as_ref()
@@ -1491,6 +1491,7 @@ impl Database {
     }
 
     /// Read a key-value entry zero-copy from shared memory (< 50 nanoseconds).
+    #[must_use]
     pub fn shm_get<'a>(
         &'a self,
         space: &str,
@@ -1502,6 +1503,7 @@ impl Database {
     }
 
     /// Read a binary JSON entry zero-copy from shared memory (< 50 nanoseconds).
+    #[must_use]
     pub fn shm_json_get<'a>(
         &'a self,
         space: &str,
@@ -1513,6 +1515,7 @@ impl Database {
     }
 
     /// Read an archived JSON document view zero-copy from shared memory (< 50 nanoseconds).
+    #[must_use]
     pub fn shm_get_archived_json<'a>(
         &'a self,
         space: &str,
@@ -1584,10 +1587,7 @@ impl Database {
         config: crate::wasm_udf::WasmUdfConfig,
         persistent: bool,
     ) -> Result<()> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = crate::storage::now_ms();
 
         let registered = self
             .wasm_registry
@@ -2551,7 +2551,7 @@ impl Database {
         let ct = lilia_core::PaillierCiphertext::from_bytes(&env.ciphertext)?;
         if ct.scale() == 0 {
             let val = lilia_core::decrypt_paillier_i64(&sk, &pk, &ct)?;
-            Ok(val as f64)
+            Ok(lilia_core::numeric::approx_f64_signed(val))
         } else {
             lilia_core::decrypt_paillier_f64(&sk, &pk, &ct)
         }
@@ -3813,7 +3813,10 @@ impl Database {
         crate::storage::validate_name("branch_name", name)?;
 
         {
-            let active = self.active_branches.lock().unwrap();
+            let active = self
+                .active_branches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if active.contains(name) {
                 return Err(LiliaError::new(
                     ErrorCode::InvalidInput,
@@ -3838,9 +3841,36 @@ impl Database {
             lilia_sqlite_native::BranchVfsState::new(name.to_string(), &self.path, parent_bytes)?;
         lilia_sqlite_native::register_branch_state(cow_state.clone());
 
-        let branch_path = PathBuf::from(format!("file:{}?branch_id={}", name, name));
+        let branch_path = PathBuf::from(format!("file:{name}?branch_id={name}"));
+        let branch_conn = self.open_branch_connection(&branch_path)?;
+
+        let session = lilia_sqlite_native::NativeSession::create(&branch_conn, "main")?;
+        session.attach_all()?;
+
+        let branch_db = self.branch_database(branch_path, branch_conn);
+
+        self.active_branches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_string());
+
+        Ok(Branch {
+            name: name.to_string(),
+            db: branch_db,
+            session: Mutex::new(Some(session)),
+            cow_state,
+            created_at_ms: crate::storage::now_ms(),
+        })
+    }
+
+    /// Opens the copy-on-write connection of a branch, with the SQL functions,
+    /// views and ledger schema of the main database.
+    fn open_branch_connection(
+        &self,
+        branch_path: &Path,
+    ) -> Result<lilia_sqlite_native::NativeConnection> {
         let branch_conn = lilia_sqlite_native::NativeConnection::open_with_vfs(
-            &branch_path,
+            branch_path,
             Some(lilia_sqlite_native::COW_VFS_NAME),
             "OFF",
             0,
@@ -3858,10 +3888,16 @@ impl Database {
         branch_conn.pragma_update("wal_autocheckpoint", 0)?;
         crate::storage::init_unified_temp_views(&branch_conn, false, false)?;
         branch_conn.exec(&crate::ledger::capture_schema())?;
+        Ok(branch_conn)
+    }
 
-        let session = lilia_sqlite_native::NativeSession::create(&branch_conn, "main")?;
-        session.attach_all()?;
-
+    /// Builds the [`Database`] a branch works on: its own writer connection and
+    /// lifecycle, sharing everything else with this database.
+    fn branch_database(
+        &self,
+        branch_path: PathBuf,
+        branch_conn: lilia_sqlite_native::NativeConnection,
+    ) -> Database {
         let branch_lifecycle = Arc::new(Lifecycle::default());
         let branch_resources = Arc::new(Resources {
             checkpointer: Mutex::new(None),
@@ -3879,12 +3915,12 @@ impl Database {
             wear_manager: Arc::clone(&self.wear_manager),
         });
 
-        let branch_db = Database {
+        Database {
             path: branch_path,
             #[cfg(all(feature = "analytics", not(target_arch = "wasm32")))]
             analytics: Mutex::new(None),
             #[cfg(all(feature = "analytics", not(target_arch = "wasm32")))]
-            analytics_options: self.analytics_options.clone(),
+            analytics_options: self.analytics_options,
             ring_buffer: Arc::clone(&self.ring_buffer),
             ring_core: Arc::clone(&self.ring_core),
             lifecycle: branch_lifecycle,
@@ -3922,20 +3958,7 @@ impl Database {
             occ_manager: Arc::clone(&self.occ_manager),
             dataflow_engine: Arc::clone(&self.dataflow_engine),
             energy_profiler: Arc::clone(&self.energy_profiler),
-        };
-
-        self.active_branches
-            .lock()
-            .unwrap()
-            .insert(name.to_string());
-
-        Ok(Branch {
-            name: name.to_string(),
-            db: branch_db,
-            session: Mutex::new(Some(session)),
-            cow_state,
-            created_at_ms: crate::storage::now_ms(),
-        })
+        }
     }
 
     /// Atomically merge a branch back into the main database using the specified strategy.
@@ -3944,7 +3967,10 @@ impl Database {
         let branch_name = branch.name().to_string();
 
         if changeset.is_empty() {
-            self.active_branches.lock().unwrap().remove(&branch_name);
+            self.active_branches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&branch_name);
             return Ok(MergeResult {
                 branch_name,
                 rows_merged: 0,
@@ -4003,23 +4029,32 @@ impl Database {
 
         tx.commit()?;
 
-        self.active_branches.lock().unwrap().remove(&branch_name);
+        self.active_branches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&branch_name);
         lilia_sqlite_native::unregister_branch_state(&branch_name);
+
+        let rows_merged = branch.dirty_page_count();
+        // Merging closes the branch: dropping it ends its session and releases
+        // its copy-on-write state.
+        drop(branch);
 
         Ok(MergeResult {
             branch_name,
-            rows_merged: branch.dirty_page_count(),
+            rows_merged,
             conflicts_detected: 0,
             strategy_used: strategy,
         })
     }
 
     /// List active branches created from this database instance.
+    #[must_use]
     pub fn list_branches(&self) -> Vec<String> {
         let mut branches: Vec<String> = self
             .active_branches
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .cloned()
             .collect();
@@ -4103,7 +4138,7 @@ impl Database {
         crate::rules::RulesManager::new(self)
     }
 
-    /// Starts a unified, multi-model hybrid query (LiliaQL).
+    /// Starts a unified, multi-model hybrid query (`LiliaQL`).
     #[must_use]
     pub fn query(&self) -> crate::query::LiliaQuery<'_> {
         crate::query::LiliaQuery::new(self)
@@ -4128,6 +4163,7 @@ impl Database {
     }
 
     /// Drops and unregisters a reactive dataflow view and its associated continuous pipeline.
+    #[must_use]
     pub fn drop_dataflow_view(&self, name: &str) -> bool {
         let writer = self.lock_writer().ok();
         self.dataflow_engine.drop_view(name, writer.as_deref())
@@ -4243,28 +4279,15 @@ impl Database {
         loop {
             attempts += 1;
             let mut tx = self.occ_transaction()?;
-            match f(&mut tx) {
-                Ok(val) => match tx.commit() {
-                    Ok(()) => return Ok(val),
-                    Err(err)
-                        if err.code == lilia_core::ErrorCode::Conflict
-                            && attempts <= max_retries =>
-                    {
-                        let backoff_us =
-                            (1u64 << attempts.min(6)) * 50 + (rand::random::<u64>() % 100);
-                        std::thread::sleep(std::time::Duration::from_micros(backoff_us));
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                },
+            let outcome = f(&mut tx).and_then(|val| tx.commit().map(|()| val));
+            match outcome {
                 Err(err)
                     if err.code == lilia_core::ErrorCode::Conflict && attempts <= max_retries =>
                 {
                     let backoff_us = (1u64 << attempts.min(6)) * 50 + (rand::random::<u64>() % 100);
                     std::thread::sleep(std::time::Duration::from_micros(backoff_us));
-                    continue;
                 }
-                Err(err) => return Err(err),
+                result => return result,
             }
         }
     }

@@ -24,9 +24,9 @@ other expected versions implement optimistic concurrency. A missing expectation 
 Rust versions and conditional expectations are `u64`. Node requires `bigint` for
 `ifVersion` in `0..=18446744073709551615` and always returns version `bigint`s;
 numbers, negative values and values above u64 are rejected, not coerced or wrapped.
-MessagePack retains native integer fields, so protocol 1.0 framing is unchanged.
-The SDK uses 64-bit integer encoding/decoding and never routes versions through
-JavaScript `number`.
+rkyv frames keep versions as native `u64` fields. The Node SDK passes them to the
+native addon as `bigint` and reads them back as decimal strings or `bigint`, so
+versions never go through JavaScript `number`.
 
 Human-readable serialization (native JSON and CLI JSON/JSONL) now emits
 canonical decimal strings for `version` and `if_version`, including small values.
@@ -48,7 +48,7 @@ requires a separate format migration; this transport fix does not perform one.
 
 - Embedded Rust calls `lilia-core` directly.
 - Embedded Node calls `lilia-node-native`; blocking SQLite work runs outside the JavaScript loop.
-- Daemon clients use size-prefixed MessagePack over a Unix socket or Windows named pipe.
+- Daemon clients use size-prefixed rkyv frames over a Unix socket or Windows named pipe. The Node SDK builds and validates them through the native addon, which converts plain JavaScript objects to the `lilia-protocol` types with serde.
 - CLI uses the embedded core and emits human, JSON, or JSONL output.
 
 The daemon handshake has protocol major/minor `1.0`, a 16 MiB frame limit, per-request UUIDs, a

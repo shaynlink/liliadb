@@ -109,7 +109,7 @@ pub struct DataflowBuilder<'a> {
     aggregate: Option<AggregateStage>,
 }
 
-impl<'a> std::fmt::Debug for DataflowBuilder<'a> {
+impl std::fmt::Debug for DataflowBuilder<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DataflowBuilder")
             .field("source", &self.source)
@@ -248,7 +248,7 @@ pub struct TypedDataflowBuilder<'a, T> {
     _marker: std::marker::PhantomData<T>,
 }
 
-impl<'a, T> std::fmt::Debug for TypedDataflowBuilder<'a, T> {
+impl<T> std::fmt::Debug for TypedDataflowBuilder<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TypedDataflowBuilder")
             .field("inner", &self.inner)
@@ -256,7 +256,7 @@ impl<'a, T> std::fmt::Debug for TypedDataflowBuilder<'a, T> {
     }
 }
 
-impl<'a, T> TypedDataflowBuilder<'a, T>
+impl<T> TypedDataflowBuilder<'_, T>
 where
     T: DeserializeOwned + Send + Sync + 'static,
 {

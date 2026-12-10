@@ -262,10 +262,10 @@ fn test_wasm_auxdata_high_speed_benchmark() {
         let mut stmt = writer
             .prepare("INSERT INTO large_pois (id, lat, lon) VALUES (?1, ?2, ?3);")
             .unwrap();
-        for i in 1..=5000 {
-            let lat = 48.0 + (i as f64) * 0.001;
-            let lon = 2.0 + (i as f64) * 0.001;
-            stmt.bind_int64(1, i).unwrap();
+        for i in 1..=5000_i32 {
+            let lat = 48.0 + f64::from(i) * 0.001;
+            let lon = 2.0 + f64::from(i) * 0.001;
+            stmt.bind_int64(1, i64::from(i)).unwrap();
             stmt.bind_double(2, lat).unwrap();
             stmt.bind_double(3, lon).unwrap();
             stmt.step().unwrap();

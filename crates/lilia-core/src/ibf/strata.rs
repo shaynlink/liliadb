@@ -51,8 +51,15 @@ pub fn stratum_for_key(key: u128, num_strata: usize, seed: u64) -> usize {
 
 /// A collection of geometric-sampling IBFs for difference estimation.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct StrataEstimator {

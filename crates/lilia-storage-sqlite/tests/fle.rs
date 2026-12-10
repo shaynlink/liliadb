@@ -42,6 +42,10 @@ fn test_fle_compartment_lifecycle_and_authentication() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_fle_selective_encryption_and_cleartext_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseOptions::durable(

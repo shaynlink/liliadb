@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Node SDK daemon mode (`@liliadb/node`)**: the daemon client still sent MessagePack frames after the daemon moved to rkyv in alpha.9, so every daemon call failed. Requests and responses are now encoded and validated by the native addon (`encodeDaemonRequest` / `decodeDaemonResponse`) using the `lilia-protocol` types. A frame that fails validation now rejects pending calls with the decoding error instead of letting them time out.
+- **Graph direction (`lilia-core`)**: `Direction` accepts `"outgoing"` and `"incoming"` again, the spellings used by the Node SDK and the HTTP API, alongside `"outbound"` and `"inbound"`.
+
+### Changed
+- **Node SDK batches (`lilia-node-native`)**: `batch` / `batchSync` take and return plain JavaScript values through napi's serde bridge instead of MessagePack buffers. `rmp-serde` is no longer a runtime dependency, and `@msgpack/msgpack` is removed from the workspace.
+- **Framing (`lilia-protocol`)**: new synchronous `encode_frame` and `decode_frame_payload` helpers, shared by the async readers and writers. `decode_frame_payload` accepts unaligned input.
+
+---
+
 ## [0.1.0-alpha.9] - 2026-11-20
 
 ### Added

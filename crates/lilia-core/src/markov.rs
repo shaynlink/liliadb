@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Target entity in LiliaDB that can be tracked and prefetched.
+/// Target entity in `LiliaDB` that can be tracked and prefetched.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AccessTarget {
     Json {
@@ -60,10 +60,10 @@ impl AccessTarget {
     #[must_use]
     pub fn estimated_size(&self) -> usize {
         match self {
-            Self::Json { space, id } => space.len() + id.len() + 16,
+            Self::Json { space: scope, id }
+            | Self::GraphNode { graph: scope, id }
+            | Self::Bitemporal { space: scope, id } => scope.len() + id.len() + 16,
             Self::Kv { namespace, key } => namespace.len() + key.len() + 16,
-            Self::GraphNode { graph, id } => graph.len() + id.len() + 16,
-            Self::Bitemporal { space, id } => space.len() + id.len() + 16,
         }
     }
 }
@@ -151,7 +151,7 @@ impl StateNode {
 }
 
 mod map_as_pairs {
-    use super::*;
+    use super::{AccessTarget, Deserialize, HashMap, StateNode};
     use serde::ser::SerializeSeq;
     use serde::{Deserializer, Serializer};
 
@@ -219,16 +219,16 @@ impl MarkovModel {
     }
 
     /// Record a transition from `from` to `to`.
-    pub fn record_transition(&mut self, from: AccessTarget, to: AccessTarget, now_ms: u64) {
+    pub fn record_transition(&mut self, from: &AccessTarget, to: AccessTarget, now_ms: u64) {
         // Prevent trivial self-transitions
-        if from == to {
+        if *from == to {
             return;
         }
 
         self.total_recorded_transitions = self.total_recorded_transitions.saturating_add(1);
 
         // Ensure state exists or evict if capacity exceeded
-        if !self.states.contains_key(&from) && self.states.len() >= self.config.max_states {
+        if !self.states.contains_key(from) && self.states.len() >= self.config.max_states {
             self.evict_oldest();
         }
 
@@ -243,10 +243,10 @@ impl MarkovModel {
         node.record_transition(to, max_transitions, decay_threshold);
 
         // Update LRU tracking
-        self.touch_lru(&from);
+        self.touch_lru(from);
     }
 
-    /// Predict next targets from `current` with transition probability >= confidence_threshold.
+    /// Predict next targets from `current` with transition probability >= `confidence_threshold`.
     ///
     /// Supports multi-hop chained predictions up to `max_depth`.
     #[must_use]
@@ -363,10 +363,10 @@ mod tests {
 
         // conv_12 -> msg_1 (3 times)
         // conv_12 -> msg_2 (1 time)
-        model.record_transition(doc_conv.clone(), doc_msg1.clone(), 1000);
-        model.record_transition(doc_conv.clone(), doc_msg1.clone(), 1050);
-        model.record_transition(doc_conv.clone(), doc_msg1.clone(), 1100);
-        model.record_transition(doc_conv.clone(), doc_msg2.clone(), 1150);
+        model.record_transition(&doc_conv, doc_msg1.clone(), 1000);
+        model.record_transition(&doc_conv, doc_msg1.clone(), 1050);
+        model.record_transition(&doc_conv, doc_msg1.clone(), 1100);
+        model.record_transition(&doc_conv, doc_msg2.clone(), 1150);
 
         // msg_1 probability = 3 / 4 = 0.75 >= 0.50 and count 3 >= 2 -> should be predicted
         // msg_2 count = 1 < min_observations (2) -> should NOT be predicted
@@ -390,14 +390,14 @@ mod tests {
 
         // a -> b with 100% prob
         for _ in 0..5 {
-            model.record_transition(a.clone(), b.clone(), 1000);
+            model.record_transition(&a, b.clone(), 1000);
         }
         // b -> c with 80% prob
         for _ in 0..4 {
-            model.record_transition(b.clone(), c.clone(), 1000);
+            model.record_transition(&b, c.clone(), 1000);
         }
         let other = AccessTarget::json("other", "x");
-        model.record_transition(b.clone(), other, 1000);
+        model.record_transition(&b, other, 1000);
 
         // Depth 1: only b is predicted
         let pred_d1 = model.predict(&a, 1);
@@ -425,15 +425,15 @@ mod tests {
         let s4 = AccessTarget::json("space", "4");
         let target = AccessTarget::json("space", "target");
 
-        model.record_transition(s1.clone(), target.clone(), 100);
-        model.record_transition(s2.clone(), target.clone(), 200);
-        model.record_transition(s3.clone(), target.clone(), 300);
+        model.record_transition(&s1, target.clone(), 100);
+        model.record_transition(&s2, target.clone(), 200);
+        model.record_transition(&s3, target.clone(), 300);
 
         assert_eq!(model.states.len(), 3);
         assert!(model.states.contains_key(&s1));
 
         // Adding s4 should evict s1 (oldest in LRU)
-        model.record_transition(s4.clone(), target, 400);
+        model.record_transition(&s4, target, 400);
         assert_eq!(model.states.len(), 3);
         assert!(!model.states.contains_key(&s1));
         assert!(model.states.contains_key(&s4));
@@ -451,7 +451,7 @@ mod tests {
         let b = AccessTarget::json("space", "b");
 
         for _ in 0..10 {
-            model.record_transition(a.clone(), b.clone(), 100);
+            model.record_transition(&a, b.clone(), 100);
         }
 
         let node = model.states.get(&a).unwrap();
@@ -469,9 +469,9 @@ mod tests {
         let graph_t = AccessTarget::graph_node("social", "user_42");
         let bitemp_t = AccessTarget::bitemporal("deals", "deal_99");
 
-        model.record_transition(json_t.clone(), kv_t.clone(), 100);
-        model.record_transition(kv_t.clone(), graph_t.clone(), 200);
-        model.record_transition(graph_t.clone(), bitemp_t.clone(), 300);
+        model.record_transition(&json_t, kv_t.clone(), 100);
+        model.record_transition(&kv_t, graph_t.clone(), 200);
+        model.record_transition(&graph_t, bitemp_t.clone(), 300);
 
         assert_eq!(model.states.len(), 3);
         let stats = model.stats();
@@ -485,7 +485,7 @@ mod tests {
         let mut model = MarkovModel::new(MarkovConfig::default());
         let a = AccessTarget::json("conv", "1");
         let b = AccessTarget::json("msg", "1");
-        model.record_transition(a.clone(), b.clone(), 1000);
+        model.record_transition(&a, b.clone(), 1000);
 
         let serialized = serde_json::to_vec(&model).expect("serialize markov model");
         let deserialized: MarkovModel =

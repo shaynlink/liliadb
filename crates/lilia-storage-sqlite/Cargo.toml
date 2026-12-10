@@ -47,6 +47,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.48.0", default-features = false, features = ["sync"] }
 uuid.workspace = true
+web-time = "1.1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arrow = { workspace = true, features = ["csv"] }

@@ -22,8 +22,17 @@ pub fn compute_checksum(key: u128) -> u32 {
 
 /// A single cell in an Invertible Bloom Filter.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct IbfCell {

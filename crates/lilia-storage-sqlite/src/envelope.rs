@@ -1,4 +1,4 @@
-//! Storage envelope manager for LiliaDB.
+//! Storage envelope manager for `LiliaDB`.
 //!
 //! Provides file-level integration for Dual-Header Symmetric Envelopes:
 //! - Pre-flight verification and crash recovery / auto-healing on database open
@@ -145,17 +145,23 @@ impl EnvelopeManager {
 
         // Optional compression of the payload
         let compressed_payload = match compression.algorithm {
-            CompressionAlgorithm::None => raw_payload,
+            // LZ4 and dictionary zstd are not implemented for envelopes: their payload
+            // is stored uncompressed, and import reads it back the same way.
+            CompressionAlgorithm::None
+            | CompressionAlgorithm::Lz4
+            | CompressionAlgorithm::DictZstd => raw_payload,
             CompressionAlgorithm::Zstd => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    zstd::encode_all(&raw_payload[..], compression.level as i32).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Storage,
-                            format!("zstd compression failed during envelope export: {e}"),
-                            false,
-                        )
-                    })?
+                    zstd::encode_all(&raw_payload[..], i32::from(compression.level)).map_err(
+                        |e| {
+                            LiliaError::new(
+                                ErrorCode::Storage,
+                                format!("zstd compression failed during envelope export: {e}"),
+                                false,
+                            )
+                        },
+                    )?
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
@@ -167,7 +173,6 @@ impl EnvelopeManager {
                 }
             }
             CompressionAlgorithm::Deflate => lilia_core::compress_bytes(&raw_payload),
-            _ => raw_payload,
         };
 
         let payload_len = compressed_payload.len() as u64;
@@ -240,7 +245,16 @@ impl EnvelopeManager {
         let (mut envelope, _outcome) = DualHeaderEnvelope::open_and_recover(source_file)?;
         let header = envelope.header().clone();
 
-        let payload_len = header.payload_len as usize;
+        let payload_len = usize::try_from(header.payload_len).map_err(|_| {
+            LiliaError::new(
+                ErrorCode::Corrupt,
+                format!(
+                    "envelope payload of {} bytes exceeds addressable memory",
+                    header.payload_len
+                ),
+                false,
+            )
+        })?;
         let mut compressed_buf = vec![0u8; payload_len];
         envelope.read_payload(0, &mut compressed_buf)?;
 
@@ -258,7 +272,9 @@ impl EnvelopeManager {
 
         // Decompress payload
         let uncompressed_payload = match header.compression.algorithm {
-            CompressionAlgorithm::None => compressed_buf,
+            CompressionAlgorithm::None
+            | CompressionAlgorithm::Lz4
+            | CompressionAlgorithm::DictZstd => compressed_buf,
             CompressionAlgorithm::Zstd => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -280,7 +296,6 @@ impl EnvelopeManager {
                 }
             }
             CompressionAlgorithm::Deflate => lilia_core::decompress_bytes(&compressed_buf)?,
-            _ => compressed_buf,
         };
 
         // Write uncompressed bytes to target

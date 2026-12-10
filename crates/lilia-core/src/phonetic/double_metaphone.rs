@@ -598,43 +598,43 @@ mod tests {
 
     #[test]
     fn test_smith_smyth() {
-        let r_smith = double_metaphone("Smith");
-        let r_smyth = double_metaphone("Smyth");
+        let canonical = double_metaphone("Smith");
+        let variant = double_metaphone("Smyth");
 
-        assert_eq!(r_smith.primary, "SM0");
-        assert_eq!(r_smith.alternate.as_deref(), Some("SMT"));
+        assert_eq!(canonical.primary, "SM0");
+        assert_eq!(canonical.alternate.as_deref(), Some("SMT"));
 
-        assert_eq!(r_smyth.primary, "SM0");
-        assert_eq!(r_smyth.alternate.as_deref(), Some("SMT"));
+        assert_eq!(variant.primary, "SM0");
+        assert_eq!(variant.alternate.as_deref(), Some("SMT"));
 
         assert!(
-            r_smith.matches(&r_smyth),
+            canonical.matches(&variant),
             "Smith and Smyth must match in Double Metaphone"
         );
     }
 
     #[test]
-    fn test_pfizer_fizer() {
-        let r_pfizer = double_metaphone("Pfizer");
-        let r_fizer = double_metaphone("Fizer");
+    fn test_pfizefizer_code() {
+        let pfizer_code = double_metaphone("Pfizer");
+        let fizer_code = double_metaphone("Fizer");
 
-        assert_eq!(r_pfizer.primary, "FSR");
-        assert_eq!(r_fizer.primary, "FSR");
+        assert_eq!(pfizer_code.primary, "FSR");
+        assert_eq!(fizer_code.primary, "FSR");
 
         assert!(
-            r_pfizer.matches(&r_fizer),
+            pfizer_code.matches(&fizer_code),
             "Pfizer and Fizer must match in Double Metaphone"
         );
     }
 
     #[test]
     fn test_gerard_guerard() {
-        let r_gerard = double_metaphone("Gérard");
-        let r_guerard = double_metaphone("Guerard");
+        let accented = double_metaphone("Gérard");
+        let unaccented = double_metaphone("Guerard");
 
         assert!(
-            r_gerard.matches(&r_guerard),
-            "Gérard and Guerard must match in Double Metaphone: gerard={r_gerard:?}, guerard={r_guerard:?}"
+            accented.matches(&unaccented),
+            "Gérard and Guerard must match in Double Metaphone: gerard={accented:?}, guerard={unaccented:?}"
         );
     }
 

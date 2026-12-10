@@ -44,6 +44,10 @@ impl JsonDocument {
         Self { root, nodes }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "overflowing u32 node indices would take over 4 billion nodes, more than 100 GB of FlatNodes"
+    )]
     fn insert_serde_value(value: &serde_json::Value, nodes: &mut Vec<FlatNode>) -> u32 {
         let node = match value {
             serde_json::Value::Null => FlatNode::Null,
@@ -405,14 +409,20 @@ mod tests {
         // 0-nanosecond in-situ extraction
         assert_eq!(archived.extract_i64("id"), Some(1001));
         assert_eq!(archived.extract_str("profile.name"), Some("Ada Lovelace"));
-        assert_eq!(archived.extract_str("profile.email"), Some("ada@lovelace.org"));
+        assert_eq!(
+            archived.extract_str("profile.email"),
+            Some("ada@lovelace.org")
+        );
         assert_eq!(archived.extract_bool("profile.active"), Some(true));
         assert_eq!(archived.extract_f64("profile.score"), Some(98.75));
         assert_eq!(archived.extract_str("tags.1"), Some("computing"));
 
         // Unchecked 0 ns cast in trusted memory
         let direct = unsafe { access_archived_doc_unchecked(&bytes) };
-        assert_eq!(direct.extract_str("profile.email"), Some("ada@lovelace.org"));
+        assert_eq!(
+            direct.extract_str("profile.email"),
+            Some("ada@lovelace.org")
+        );
 
         // Relocation verification: copy to an offset memory buffer
         let mut relocated = vec![0u8; 16]; // offset by 16 bytes

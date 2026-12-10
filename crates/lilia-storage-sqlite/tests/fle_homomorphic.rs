@@ -1,4 +1,4 @@
-//! Integration tests for Additive Homomorphic Encryption (Paillier cryptosystem) in LiliaDB.
+//! Integration tests for Additive Homomorphic Encryption (Paillier cryptosystem) in `LiliaDB`.
 //!
 //! Tests:
 //! 1. Declarative FLE policy with `FieldCipherAlgorithm::HomomorphicPaillier`.
@@ -15,6 +15,10 @@ use lilia_storage_sqlite::{Database, DatabaseOptions};
 use serde_json::json;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_fle_homomorphic_paillier_pipeline_aggregation() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseOptions::durable(
@@ -112,7 +116,7 @@ fn test_fle_homomorphic_paillier_pipeline_aggregation() {
         .unwrap();
 
     assert_eq!(agg_result.len(), 1);
-    println!("agg_result: {:?}", agg_result);
+    println!("agg_result: {agg_result:?}");
     let total_sal_val = agg_result[0]["total_salary"].as_i64().unwrap();
     let total_bon_val = agg_result[0]["total_bonus"].as_i64().unwrap();
     let headcount = agg_result[0]["headcount"].as_u64().unwrap();
@@ -206,6 +210,10 @@ fn test_fle_homomorphic_paillier_pipeline_aggregation() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_fle_homomorphic_sql_functions() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseOptions::durable(

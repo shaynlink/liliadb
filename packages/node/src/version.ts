@@ -32,7 +32,7 @@ export function readVersion(value: unknown): bigint {
   return version;
 }
 
-// MessagePack integer decoding uses bigint for 64-bit integers. JSON document
+// The native addon returns integers wider than u32 as bigint. JSON document
 // numbers still follow the SDK JsonValue contract (IEEE-754 number), unlike versions.
 export function jsonNumbers(value: unknown): JsonValue {
   if (typeof value === "bigint") return Number(value);

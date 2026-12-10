@@ -51,6 +51,11 @@ impl std::fmt::Debug for CsvTableProvider {
 }
 
 impl CsvTableProvider {
+    /// Opens a CSV file and infers its schema.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::NotFound` if the file does not exist, and an error if it
+    /// cannot be read or its schema cannot be inferred.
     pub fn open(path: impl AsRef<Path>, table_name: &str, options: CsvOptions) -> Result<Self> {
         let path = path.as_ref();
         let file = File::open(path).map_err(|e| {

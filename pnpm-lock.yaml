@@ -14,9 +14,6 @@ importers:
 
   .:
     devDependencies:
-      '@msgpack/msgpack':
-        specifier: 3.1.2
-        version: 3.1.2
       '@nx/js':
         specifier: 23.2.1
         version: 23.2.1(@babel/traverse@7.29.13)(nx@23.2.1)(supports-color@7.2.0)
@@ -41,9 +38,6 @@ importers:
       '@liliadb/node':
         specifier: workspace:*
         version: link:../../packages/node
-      '@msgpack/msgpack':
-        specifier: 3.1.2
-        version: 3.1.2
     devDependencies:
       '@types/node':
         specifier: 24.10.0
@@ -56,10 +50,6 @@ importers:
         version: 6.0.2
 
   packages/node:
-    dependencies:
-      '@msgpack/msgpack':
-        specifier: 3.1.2
-        version: 3.1.2
     devDependencies:
       '@types/node':
         specifier: 24.10.0
@@ -752,10 +742,6 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
-
-  '@msgpack/msgpack@3.1.2':
-    resolution: {integrity: sha512-JEW4DEtBzfe8HvUYecLU9e6+XJnKDlUAIve8FvPzF3Kzs6Xo/KuZkZJsDH0wJXl/qEZbeeE7edxDNY3kMs39hQ==}
-    engines: {node: '>= 18'}
 
   '@napi-rs/wasm-runtime@0.2.4':
     resolution: {integrity: sha512-9zESzOO5aDByvhIAsOy9TbpZ0Ur2AJbUI7UT73kcUTS2mxAMHOBaa1st/jAymNoCtvrit99kkzT1FZuXVcgfIQ==}
@@ -3400,8 +3386,6 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
-
-  '@msgpack/msgpack@3.1.2': {}
 
   '@napi-rs/wasm-runtime@0.2.4':
     dependencies:

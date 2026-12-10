@@ -127,7 +127,8 @@ const db = await Database.open({
 ```
 
 The daemon is a separate `lilia-daemon` process that owns the database file. The client
-speaks a length-prefixed MessagePack protocol over local IPC.
+speaks length-prefixed rkyv frames over local IPC; the frames are encoded and validated by
+the native addon, so daemon mode needs the same platform package as embedded mode.
 
 ### Embedded Mode
 

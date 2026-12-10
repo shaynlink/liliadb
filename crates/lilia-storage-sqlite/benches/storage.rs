@@ -18,6 +18,10 @@ pub struct BenchDeviceRecord {
     pub reading: f64,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one benchmark group with its fixture setup, clearer unsplit"
+)]
 fn bench_json_read_tiers(c: &mut Criterion) {
     let temp = tempfile::tempdir().expect("tempdir");
 
@@ -170,6 +174,10 @@ fn bench_json_read_tiers(c: &mut Criterion) {
     group.finish();
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one benchmark group with its fixture setup, clearer unsplit"
+)]
 fn bench_kv_read_tiers(c: &mut Criterion) {
     let temp = tempfile::tempdir().expect("tempdir");
 
@@ -247,7 +255,10 @@ fn bench_kv_read_tiers(c: &mut Criterion) {
 
     group.bench_function("1_disk_kv_get", |b| {
         b.iter(|| {
-            let entry = db_disk.kv_get("kv_space", black_box(b"dev:1")).unwrap().unwrap();
+            let entry = db_disk
+                .kv_get("kv_space", black_box(b"dev:1"))
+                .unwrap()
+                .unwrap();
             let archived = lilia_core::access_archived::<BenchDeviceRecord>(&entry.value).unwrap();
             black_box(archived.device_id.to_native());
         });
@@ -256,9 +267,11 @@ fn bench_kv_read_tiers(c: &mut Criterion) {
     group.bench_function("2_disk_with_archived_kv", |b| {
         b.iter(|| {
             let id = db_disk
-                .with_archived_kv::<BenchDeviceRecord, _, _>("kv_space", black_box(b"dev:1"), |archived| {
-                    archived.device_id.to_native()
-                })
+                .with_archived_kv::<BenchDeviceRecord, _, _>(
+                    "kv_space",
+                    black_box(b"dev:1"),
+                    |archived| archived.device_id.to_native(),
+                )
                 .unwrap()
                 .unwrap();
             black_box(id);
@@ -268,9 +281,11 @@ fn bench_kv_read_tiers(c: &mut Criterion) {
     group.bench_function("3_overlay_with_archived_kv_0ns", |b| {
         b.iter(|| {
             let id = db_buffered
-                .with_archived_kv::<BenchDeviceRecord, _, _>("buf_kv", black_box(b"dev:1"), |archived| {
-                    archived.device_id.to_native()
-                })
+                .with_archived_kv::<BenchDeviceRecord, _, _>(
+                    "buf_kv",
+                    black_box(b"dev:1"),
+                    |archived| archived.device_id.to_native(),
+                )
                 .unwrap()
                 .unwrap();
             black_box(id);
@@ -280,9 +295,11 @@ fn bench_kv_read_tiers(c: &mut Criterion) {
     group.bench_function("4_shm_with_archived_kv_0ns", |b| {
         b.iter(|| {
             let id = db_shm
-                .with_archived_kv::<BenchDeviceRecord, _, _>("shm_kv", black_box(b"dev:1"), |archived| {
-                    archived.device_id.to_native()
-                })
+                .with_archived_kv::<BenchDeviceRecord, _, _>(
+                    "shm_kv",
+                    black_box(b"dev:1"),
+                    |archived| archived.device_id.to_native(),
+                )
                 .unwrap()
                 .unwrap();
             black_box(id);
@@ -330,7 +347,10 @@ fn bench_in_situ_json_path_extraction(c: &mut Criterion) {
 
 fn bench_kv_write(c: &mut Criterion) {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let database = Database::open(DatabaseOptions::durable(directory.path().join("bench.lilia"))).expect("database");
+    let database = Database::open(DatabaseOptions::durable(
+        directory.path().join("bench.lilia"),
+    ))
+    .expect("database");
     let mut sequence = 0_u64;
 
     let mut group = c.benchmark_group("storage_write");

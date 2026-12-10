@@ -2,7 +2,7 @@
 
 use crate::json::binary::{read_value, BinaryValueRef};
 
-/// Reference to a contiguous BinaryDoc byte buffer in memory.
+/// Reference to a contiguous `BinaryDoc` byte buffer in memory.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct DocRef {
@@ -10,7 +10,7 @@ pub struct DocRef {
     pub len: usize,
 }
 
-#[inline(always)]
+#[inline]
 unsafe fn extract_val<'a>(data: &'a [u8], path: &str) -> Option<BinaryValueRef<'a>> {
     if data.len() < 8 {
         return None;
@@ -37,6 +37,10 @@ unsafe fn extract_val<'a>(data: &'a [u8], path: &str) -> Option<BinaryValueRef<'
 /// - `path_ptr` must point to at least `path_len` valid UTF-8 bytes.
 /// - `out_val` must point to a writable `f64`.
 #[no_mangle]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "numeric predicates compare in f64, like JSON numbers"
+)]
 pub unsafe extern "C" fn lilia_jit_extract_f64(
     doc_ptr: *const u8,
     doc_len: usize,
@@ -128,7 +132,7 @@ pub unsafe extern "C" fn lilia_jit_extract_bool(
 
     if let Some(val) = extract_val(data, path) {
         if let Some(b) = val.as_bool() {
-            *out_val = if b { 1 } else { 0 };
+            *out_val = u8::from(b);
             return 1;
         }
     }
@@ -223,11 +227,7 @@ pub unsafe extern "C" fn lilia_jit_memcmp(p1: *const u8, p2: *const u8, len: usi
     }
     let s1 = std::slice::from_raw_parts(p1, len);
     let s2 = std::slice::from_raw_parts(p2, len);
-    if s1 == s2 {
-        0
-    } else {
-        1
-    }
+    i32::from(s1 != s2)
 }
 
 /// Compares two UTF-8 string slices lexicographically.

@@ -289,7 +289,7 @@ impl<'a> LiliaQuery<'a> {
                 false,
             )
         })?;
-        execute_plan(self.db, plan)
+        execute_plan(self.db, &plan)
     }
 
     /// Executes the query and deserializes the resulting rows into `Vec<T>`.
@@ -316,7 +316,7 @@ impl<'a> LiliaQuery<'a> {
         Ok(explain_plan(plan))
     }
 
-    /// Performs battery-aware energy profiling and pedagogical diagnosis on this LiliaQL query.
+    /// Performs battery-aware energy profiling and pedagogical diagnosis on this `LiliaQL` query.
     ///
     /// # Errors
     /// Returns [`LiliaError`] if no source was configured or query diagnosis fails.
@@ -329,7 +329,7 @@ impl<'a> LiliaQuery<'a> {
             )
         })?;
         let query_desc = format!("{:?}", plan.source);
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let explanation = explain_plan(plan);
         let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(0);
         let profiler = self.db.energy_profiler();

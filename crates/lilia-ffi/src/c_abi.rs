@@ -73,15 +73,15 @@ pub unsafe extern "C" fn lilia_c_open(
 
     let result = if !passphrase.is_null() {
         if let Some(pass) = str_from_ptr(passphrase) {
-            LiliaDatabase::open_with_passphrase(path_str.clone(), profile, pass.to_string())
+            LiliaDatabase::open_with_passphrase(&path_str, profile, pass)
         } else {
-            LiliaDatabase::open(path_str.clone(), profile, None)
+            LiliaDatabase::open(&path_str, profile, None)
         }
     } else if !key_bytes.is_null() && key_len == 32 {
         let slice = std::slice::from_raw_parts(key_bytes, 32);
-        LiliaDatabase::open(path_str.clone(), profile, Some(slice.to_vec()))
+        LiliaDatabase::open(&path_str, profile, Some(slice.to_vec()))
     } else {
-        LiliaDatabase::open(path_str.clone(), profile, None)
+        LiliaDatabase::open(&path_str, profile, None)
     };
 
     match result {
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn lilia_c_vacuum(handle: *mut LiliaHandle) -> c_int {
         return -1;
     }
     let h = &*handle;
-    match h.db.sql_query_sync("VACUUM;".into(), None) {
+    match h.db.sql_query_sync("VACUUM;", None) {
         Ok(_) => 0,
         Err(_) => -1,
     }
@@ -202,13 +202,13 @@ pub unsafe extern "C" fn lilia_c_kv_get(
     if handle.is_null() || ns.is_null() || key.is_null() {
         return std::ptr::null_mut();
     }
-    let Some(ns_str) = str_from_ptr(ns).map(str::to_owned) else {
+    let Some(ns_str) = str_from_ptr(ns) else {
         return std::ptr::null_mut();
     };
     let key_vec = std::slice::from_raw_parts(key, key_len).to_vec();
     let h = &*handle;
 
-    match h.db.kv_get_sync(ns_str, key_vec) {
+    match h.db.kv_get_sync(ns_str, &key_vec) {
         Ok(Some(entry)) => {
             if !out_version.is_null() {
                 *out_version = entry.version;
@@ -239,7 +239,7 @@ pub unsafe extern "C" fn lilia_c_kv_set(
     if handle.is_null() || ns.is_null() || key.is_null() || val.is_null() {
         return -1;
     }
-    let Some(ns_str) = str_from_ptr(ns).map(str::to_owned) else {
+    let Some(ns_str) = str_from_ptr(ns) else {
         return -1;
     };
     let key_vec = std::slice::from_raw_parts(key, key_len).to_vec();
@@ -251,7 +251,10 @@ pub unsafe extern "C" fn lilia_c_kv_set(
     };
     let h = &*handle;
 
-    match h.db.kv_set_sync(ns_str, key_vec, val_vec, exp_opt) {
+    match h
+        .db
+        .kv_set_sync(ns_str.to_owned(), key_vec, val_vec, exp_opt)
+    {
         Ok(v) => {
             if !out_version.is_null() {
                 *out_version = v;
@@ -273,13 +276,13 @@ pub unsafe extern "C" fn lilia_c_kv_delete(
     if handle.is_null() || ns.is_null() || key.is_null() {
         return -1;
     }
-    let Some(ns_str) = str_from_ptr(ns).map(str::to_owned) else {
+    let Some(ns_str) = str_from_ptr(ns) else {
         return -1;
     };
     let key_vec = std::slice::from_raw_parts(key, key_len).to_vec();
     let h = &*handle;
 
-    match h.db.kv_delete_sync(ns_str, key_vec) {
+    match h.db.kv_delete_sync(ns_str.to_owned(), key_vec) {
         Ok(deleted) => {
             if !out_deleted.is_null() {
                 *out_deleted = i32::from(deleted);
@@ -304,10 +307,10 @@ pub unsafe extern "C" fn lilia_c_json_get(
     if handle.is_null() || space.is_null() || id.is_null() {
         return std::ptr::null_mut();
     }
-    let Some(space_str) = str_from_ptr(space).map(str::to_owned) else {
+    let Some(space_str) = str_from_ptr(space) else {
         return std::ptr::null_mut();
     };
-    let Some(id_str) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id_str) = str_from_ptr(id) else {
         return std::ptr::null_mut();
     };
     let h = &*handle;
@@ -334,18 +337,21 @@ pub unsafe extern "C" fn lilia_c_json_put(
     if handle.is_null() || space.is_null() || id.is_null() || val_json.is_null() {
         return -1;
     }
-    let Some(space_str) = str_from_ptr(space).map(str::to_owned) else {
+    let Some(space_str) = str_from_ptr(space) else {
         return -1;
     };
-    let Some(id_str) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id_str) = str_from_ptr(id) else {
         return -1;
     };
-    let Some(json_str) = str_from_ptr(val_json).map(str::to_owned) else {
+    let Some(json_str) = str_from_ptr(val_json) else {
         return -1;
     };
     let h = &*handle;
 
-    match h.db.json_put_sync(space_str, id_str, json_str) {
+    match h
+        .db
+        .json_put_sync(space_str.to_owned(), id_str.to_owned(), json_str)
+    {
         Ok(v) => {
             if !out_version.is_null() {
                 *out_version = v;
@@ -366,15 +372,18 @@ pub unsafe extern "C" fn lilia_c_json_delete(
     if handle.is_null() || space.is_null() || id.is_null() {
         return -1;
     }
-    let Some(space_str) = str_from_ptr(space).map(str::to_owned) else {
+    let Some(space_str) = str_from_ptr(space) else {
         return -1;
     };
-    let Some(id_str) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id_str) = str_from_ptr(id) else {
         return -1;
     };
     let h = &*handle;
 
-    match h.db.json_delete_sync(space_str, id_str) {
+    match h
+        .db
+        .json_delete_sync(space_str.to_owned(), id_str.to_owned())
+    {
         Ok(deleted) => {
             if !out_deleted.is_null() {
                 *out_deleted = i32::from(deleted);
@@ -397,10 +406,10 @@ pub unsafe extern "C" fn lilia_c_json_find(
     if handle.is_null() || space.is_null() || query_json.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(space_str) = str_from_ptr(space).map(str::to_owned) else {
+    let Some(space_str) = str_from_ptr(space) else {
         return -1;
     };
-    let Some(query_str) = str_from_ptr(query_json).map(str::to_owned) else {
+    let Some(query_str) = str_from_ptr(query_json) else {
         return -1;
     };
     let after_opt = str_from_ptr(after_id).map(std::string::ToString::to_string);
@@ -436,16 +445,16 @@ pub unsafe extern "C" fn lilia_c_graph_set_node(
     {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
-    let Some(id) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id) = str_from_ptr(id) else {
         return -1;
     };
-    let Some(kind) = str_from_ptr(kind).map(str::to_owned) else {
+    let Some(kind) = str_from_ptr(kind) else {
         return -1;
     };
-    let Some(metadata_json) = str_from_ptr(metadata_json).map(str::to_owned) else {
+    let Some(metadata_json) = str_from_ptr(metadata_json) else {
         return -1;
     };
     let h = &*handle;
@@ -466,10 +475,10 @@ pub unsafe extern "C" fn lilia_c_graph_get_node(
     if handle.is_null() || graph.is_null() || id.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
-    let Some(id) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id) = str_from_ptr(id) else {
         return -1;
     };
     let h = &*handle;
@@ -498,10 +507,10 @@ pub unsafe extern "C" fn lilia_c_graph_delete_node(
     if handle.is_null() || graph.is_null() || id.is_null() {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
-    let Some(id) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(id) = str_from_ptr(id) else {
         return -1;
     };
     let h = &*handle;
@@ -529,7 +538,7 @@ pub unsafe extern "C" fn lilia_c_graph_add_edge(
     {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
     let s = match str_from_ptr(source) {
@@ -546,7 +555,7 @@ pub unsafe extern "C" fn lilia_c_graph_add_edge(
     };
     let h = &*handle;
 
-    match h.db.graph_add_edge_sync(graph, s, t, k) {
+    match h.db.graph_add_edge_sync(graph, &s, &t, &k) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -565,7 +574,7 @@ pub unsafe extern "C" fn lilia_c_graph_remove_edge(
     {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
     let s = match str_from_ptr(source) {
@@ -582,7 +591,7 @@ pub unsafe extern "C" fn lilia_c_graph_remove_edge(
     };
     let h = &*handle;
 
-    match h.db.graph_remove_edge_sync(graph, s, t, k) {
+    match h.db.graph_remove_edge_sync(graph, &s, &t, &k) {
         Ok(deleted) => {
             if !out_deleted.is_null() {
                 *out_deleted = i32::from(deleted);
@@ -605,10 +614,10 @@ pub unsafe extern "C" fn lilia_c_graph_neighbors(
     if handle.is_null() || graph.is_null() || node.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
-    let Some(node) = str_from_ptr(node).map(str::to_owned) else {
+    let Some(node) = str_from_ptr(node) else {
         return -1;
     };
     let k_opt = str_from_ptr(kind).map(std::string::ToString::to_string);
@@ -640,7 +649,7 @@ pub unsafe extern "C" fn lilia_c_graph_reachability(
     if handle.is_null() || graph.is_null() || start_nodes_json.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(graph) = str_from_ptr(graph).map(str::to_owned) else {
+    let Some(graph) = str_from_ptr(graph) else {
         return -1;
     };
     let Some(json_str) = str_from_ptr(start_nodes_json) else {
@@ -657,7 +666,7 @@ pub unsafe extern "C" fn lilia_c_graph_reachability(
     };
     let h = &*handle;
 
-    match h.db.graph_reachability_sync(graph, start_nodes, dir) {
+    match h.db.graph_reachability_sync(graph, &start_nodes, dir) {
         Ok(reachable) => {
             let json = serde_json::to_string(&reachable).unwrap_or_else(|_| "[]".into());
             *out_json = to_c_string(json);
@@ -681,13 +690,13 @@ pub unsafe extern "C" fn lilia_c_fts_index(
     if handle.is_null() || collection.is_null() || doc_id.is_null() || content.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(id) = str_from_ptr(doc_id).map(str::to_owned) else {
+    let Some(id) = str_from_ptr(doc_id) else {
         return -1;
     };
-    let Some(text) = str_from_ptr(content).map(str::to_owned) else {
+    let Some(text) = str_from_ptr(content) else {
         return -1;
     };
     let h = &*handle;
@@ -708,10 +717,10 @@ pub unsafe extern "C" fn lilia_c_fts_delete(
     if handle.is_null() || collection.is_null() || doc_id.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(id) = str_from_ptr(doc_id).map(str::to_owned) else {
+    let Some(id) = str_from_ptr(doc_id) else {
         return -1;
     };
     let h = &*handle;
@@ -738,10 +747,10 @@ pub unsafe extern "C" fn lilia_c_fts_search(
     if handle.is_null() || collection.is_null() || query.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(query) = str_from_ptr(query).map(str::to_owned) else {
+    let Some(query) = str_from_ptr(query) else {
         return -1;
     };
     let h = &*handle;
@@ -768,10 +777,10 @@ pub unsafe extern "C" fn lilia_c_fts_suggest(
     if handle.is_null() || collection.is_null() || prefix.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(prefix) = str_from_ptr(prefix).map(str::to_owned) else {
+    let Some(prefix) = str_from_ptr(prefix) else {
         return -1;
     };
     let h = &*handle;
@@ -798,10 +807,10 @@ pub unsafe extern "C" fn lilia_c_fts_fuzzy_search(
     if handle.is_null() || collection.is_null() || query.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(query) = str_from_ptr(query).map(str::to_owned) else {
+    let Some(query) = str_from_ptr(query) else {
         return -1;
     };
     let h = &*handle;
@@ -827,10 +836,10 @@ pub unsafe extern "C" fn lilia_c_fts_phonetic_search(
     if handle.is_null() || collection.is_null() || query.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(col) = str_from_ptr(collection).map(str::to_owned) else {
+    let Some(col) = str_from_ptr(collection) else {
         return -1;
     };
-    let Some(query) = str_from_ptr(query).map(str::to_owned) else {
+    let Some(query) = str_from_ptr(query) else {
         return -1;
     };
     let h = &*handle;
@@ -861,7 +870,7 @@ pub unsafe extern "C" fn lilia_c_sql_query(
     if handle.is_null() || sql.is_null() || out_cols_json.is_null() || out_rows_json.is_null() {
         return -1;
     }
-    let Some(sql_str) = str_from_ptr(sql).map(str::to_owned) else {
+    let Some(sql_str) = str_from_ptr(sql) else {
         return -1;
     };
     let params_opt = str_from_ptr(params_json).map(std::string::ToString::to_string);
@@ -895,7 +904,7 @@ pub unsafe extern "C" fn lilia_c_ts_append_json(
     if handle.is_null() || series_id.is_null() || points_json.is_null() {
         return -1;
     }
-    let Some(sid) = str_from_ptr(series_id).map(str::to_owned) else {
+    let Some(sid) = str_from_ptr(series_id) else {
         return -1;
     };
     let Some(json_str) = str_from_ptr(points_json) else {
@@ -924,7 +933,7 @@ pub unsafe extern "C" fn lilia_c_ts_query_range_json(
     if handle.is_null() || series_id.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(sid) = str_from_ptr(series_id).map(str::to_owned) else {
+    let Some(sid) = str_from_ptr(series_id) else {
         return -1;
     };
     let h = &*handle;
@@ -949,7 +958,7 @@ pub unsafe extern "C" fn lilia_c_ts_query_stats_json(
     if handle.is_null() || series_id.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(sid) = str_from_ptr(series_id).map(str::to_owned) else {
+    let Some(sid) = str_from_ptr(series_id) else {
         return -1;
     };
     let h = &*handle;
@@ -975,7 +984,7 @@ pub unsafe extern "C" fn lilia_c_ts_query_auto_json(
     if handle.is_null() || series_id.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(sid) = str_from_ptr(series_id).map(str::to_owned) else {
+    let Some(sid) = str_from_ptr(series_id) else {
         return -1;
     };
     let h = &*handle;
@@ -1023,7 +1032,7 @@ pub unsafe extern "C" fn lilia_c_ts_get_policy_json(
     if handle.is_null() || series_pattern.is_null() || out_json.is_null() {
         return -1;
     }
-    let Some(pattern) = str_from_ptr(series_pattern).map(str::to_owned) else {
+    let Some(pattern) = str_from_ptr(series_pattern) else {
         return -1;
     };
     let h = &*handle;
@@ -1064,7 +1073,7 @@ pub unsafe extern "C" fn lilia_c_ts_delete_policy(
     if handle.is_null() || series_pattern.is_null() {
         return -1;
     }
-    let Some(pattern) = str_from_ptr(series_pattern).map(str::to_owned) else {
+    let Some(pattern) = str_from_ptr(series_pattern) else {
         return -1;
     };
     let h = &*handle;
@@ -1111,16 +1120,16 @@ pub unsafe extern "C" fn lilia_c_geo_add_fence(
     {
         return -1;
     }
-    let Some(fid) = str_from_ptr(id).map(str::to_owned) else {
+    let Some(fid) = str_from_ptr(id) else {
         return -1;
     };
-    let Some(fname) = str_from_ptr(name).map(str::to_owned) else {
+    let Some(fname) = str_from_ptr(name) else {
         return -1;
     };
-    let Some(fcat) = str_from_ptr(category).map(str::to_owned) else {
+    let Some(fcat) = str_from_ptr(category) else {
         return -1;
     };
-    let Some(fpoly) = str_from_ptr(polygon_json).map(str::to_owned) else {
+    let Some(fpoly) = str_from_ptr(polygon_json) else {
         return -1;
     };
     let fmeta = str_from_ptr(metadata).map(std::string::ToString::to_string);
@@ -1143,7 +1152,7 @@ pub unsafe extern "C" fn lilia_c_geo_contains_point(
     if handle.is_null() || polygon_json.is_null() || out_inside.is_null() {
         return -1;
     }
-    let Some(fpoly) = str_from_ptr(polygon_json).map(str::to_owned) else {
+    let Some(fpoly) = str_from_ptr(polygon_json) else {
         return -1;
     };
     let h = &*handle;
@@ -1186,7 +1195,7 @@ pub unsafe extern "C" fn lilia_c_geo_track_distance(
     if handle.is_null() || track_id.is_null() || out_distance.is_null() {
         return -1;
     }
-    let Some(tid) = str_from_ptr(track_id).map(str::to_owned) else {
+    let Some(tid) = str_from_ptr(track_id) else {
         return -1;
     };
     let h = &*handle;
@@ -1280,9 +1289,8 @@ pub unsafe extern "C" fn lilia_c_wasm_list(
     }
     let h = &*handle;
     let list = h.db.inner.list_wasm_udfs();
-    let json_str = match serde_json::to_string(&list) {
-        Ok(s) => s,
-        Err(_) => return -1,
+    let Ok(json_str) = serde_json::to_string(&list) else {
+        return -1;
     };
     *out_json = to_c_string(json_str);
     0

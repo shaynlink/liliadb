@@ -1,13 +1,13 @@
 #![allow(unsafe_code)]
 
-//! # LiliaDB Shared Memory Sub-Engine (`lilia-shm`)
+//! # `LiliaDB` Shared Memory Sub-Engine (`lilia-shm`)
 //!
 //! Sub-50-nanosecond multi-process zero-copy shared memory engine for macOS, Linux,
 //! Android, iOS (with App Extensions / Widgets / Live Activities), and Windows.
 //!
 //! ## Key Capabilities
 //! - **Sub-50 Nanosecond Latency**: Direct memory-mapped access bypassing kernel IPC,
-//!   MessagePack serialization, and socket buffers.
+//!   `MessagePack` serialization, and socket buffers.
 //! - **Lock-Free Concurrency**: Atomic Seqlocks with Acquire/Release memory ordering and
 //!   inter-process epoch coordination (`crossbeam-epoch` concepts).
 //! - **Zero-Copy Views**: Data is read directly as borrowed slices (`&'shm [u8]`) and native
@@ -38,4 +38,4 @@ pub use participant::{ParticipantHandle, ParticipantSlot, ParticipantTable};
 pub use reader::ShmReader;
 pub use segment::{ShmBackend, ShmSegment};
 pub use slot::{shm_hash, space_hash_16, ShmDataKind, ShmSlot, ShmZeroCopyEntry};
-pub use slot_map::LockFreeSlotMap;
+pub use slot_map::{LockFreeSlotMap, SlotRecord};

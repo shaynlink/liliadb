@@ -2,7 +2,7 @@
 //!
 //! Provides semantic IND-CPA security for numeric values, allowing linear additions
 //! and scalar multiplications directly on ciphertexts without decryption:
-//! $$E(m_1) \times E(m_2) \equiv E(m_1 + m_2) \pmod{n^2}$$
+//! $$`E(m_1)` \times `E(m_2)` \equiv `E(m_1` + `m_2`) \pmod{n^2}$$
 //! $$E(m)^k \equiv E(k \cdot m) \pmod{n^2}$$
 
 pub mod cipher;

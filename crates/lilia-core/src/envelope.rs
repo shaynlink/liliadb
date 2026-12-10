@@ -1,6 +1,6 @@
 //! Crash-Resistant Dual-Header Symmetric Envelope.
 //!
-//! Provides a bulletproof, 4K sector-aligned dual-header envelope format for LiliaDB files:
+//! Provides a bulletproof, 4K sector-aligned dual-header envelope format for `LiliaDB` files:
 //! - Front Header at offset `0..4096`
 //! - Rear Header (Trailer / Mirror) sealed at offset `(EOF - 4096)..EOF`
 //! - Incremental monotonic generation counter (`generation: u64`)
@@ -11,21 +11,24 @@
 //!   and encryption parameters (salt, KDF iterations, key verification check) without ever
 //!   exposing secrets or sensitive data.
 
+use std::cmp::Ordering;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{ErrorCode, LiliaError, Result};
 
-/// Fixed 8-byte magic identifier for LiliaDB Dual-Header Envelopes: "LILIADBF".
+/// Fixed 8-byte magic identifier for `LiliaDB` Dual-Header Envelopes: "LILIADBF".
 pub const ENVELOPE_MAGIC: &[u8; 8] = b"LILIADBF";
 
 /// Format version of the envelope.
 pub const ENVELOPE_FORMAT_VERSION: u16 = 1;
 
 /// Fixed sector-aligned header size (4096 bytes / 4 KiB).
-pub const ENVELOPE_HEADER_SIZE: usize = 4096;
+pub const ENVELOPE_HEADER_SIZE: usize = ENVELOPE_HEADER_SIZE_U16 as usize;
+
+/// [`ENVELOPE_HEADER_SIZE`] as stored in the header's own `header_size` field.
+pub const ENVELOPE_HEADER_SIZE_U16: u16 = 4096;
 
 /// Offset inside the header where the BLAKE3 checksum begins (4064..4096).
 pub const CHECKSUM_OFFSET: usize = 4064;
@@ -209,7 +212,7 @@ impl EncryptionMetadata {
 }
 
 mod serde_arr_128 {
-    use super::*;
+    use super::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(arr: &[u8; 128], s: S) -> std::result::Result<S::Ok, S::Error> {
         serde_bytes::serialize(arr.as_slice(), s)
@@ -251,13 +254,10 @@ pub struct EnvelopeHeader {
 
 impl Default for EnvelopeHeader {
     fn default() -> Self {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now = unix_millis();
         Self {
             format_version: ENVELOPE_FORMAT_VERSION,
-            header_size: ENVELOPE_HEADER_SIZE as u16,
+            header_size: ENVELOPE_HEADER_SIZE_U16,
             role: HeaderRole::Symmetric,
             generation: 1,
             created_at_ms: now,
@@ -333,7 +333,7 @@ impl EnvelopeHeader {
 
         // Compression Profile: 108..144
         buf[108] = self.compression.algorithm as u8;
-        buf[109] = self.compression.level as u8;
+        buf[109] = self.compression.level.to_le_bytes()[0];
         buf[110..112].copy_from_slice(&self.compression.flags.to_le_bytes());
         buf[112..120].copy_from_slice(&self.compression.dictionary_id.to_le_bytes());
 
@@ -413,7 +413,7 @@ impl EnvelopeHeader {
 
         let compression = CompressionProfile {
             algorithm: CompressionAlgorithm::from_u8(buf[108]),
-            level: buf[109] as i8,
+            level: i8::from_le_bytes([buf[109]]),
             flags: u16::from_le_bytes([buf[110], buf[111]]),
             dictionary_id: u64::from_le_bytes([
                 buf[112], buf[113], buf[114], buf[115], buf[116], buf[117], buf[118], buf[119],
@@ -494,6 +494,50 @@ pub struct EnvelopeConfig {
     pub compression: CompressionProfile,
     pub encryption: EncryptionMetadata,
     pub database_id: Option<String>,
+}
+
+fn io_error(context: &str, error: &std::io::Error) -> LiliaError {
+    LiliaError::new(ErrorCode::Io, format!("{context}: {error}"), false)
+}
+
+/// Reads the header sector that starts at `offset`.
+fn read_header_at<F: Read + Seek>(
+    file: &mut F,
+    offset: u64,
+    which: &str,
+) -> Result<[u8; ENVELOPE_HEADER_SIZE]> {
+    let mut buf = [0u8; ENVELOPE_HEADER_SIZE];
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| io_error(&format!("failed to seek {which} header"), &e))?;
+    file.read_exact(&mut buf)
+        .map_err(|e| io_error(&format!("failed to read {which} header"), &e))?;
+    Ok(buf)
+}
+
+/// Rewrites the header sector at `offset` with a copy of `source` stamped with
+/// `role`, then flushes it.
+fn write_header_at<F: Write + Seek>(
+    file: &mut F,
+    offset: u64,
+    source: &EnvelopeHeader,
+    role: HeaderRole,
+    action: &str,
+) -> Result<()> {
+    let mut header = source.clone();
+    header.role = role;
+    let mut buf = [0u8; ENVELOPE_HEADER_SIZE];
+    header.serialize_into(&mut buf);
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| io_error(&format!("failed to seek to {action} header"), &e))?;
+    file.write_all(&buf)
+        .map_err(|e| io_error(&format!("failed to {action} header"), &e))?;
+    file.flush()
+        .map_err(|e| io_error(&format!("failed to flush {action} header"), &e))
+}
+
+/// Milliseconds since the UNIX epoch, `0` if the clock reads before it.
+fn unix_millis() -> u64 {
+    u64::try_from(crate::hlc::now_ms()).unwrap_or(0)
 }
 
 /// High-level Crash-Resilient Dual-Header Envelope manager.
@@ -580,13 +624,9 @@ impl<F: Read + Write + Seek> DualHeaderEnvelope<F> {
     /// # Errors
     /// Returns `ErrorCode::Corrupt` if both headers are damaged or unrecoverable.
     pub fn open_and_recover(mut file: F) -> Result<(Self, EnvelopeRecoveryOutcome)> {
-        let file_len = file.seek(SeekFrom::End(0)).map_err(|e| {
-            LiliaError::new(
-                ErrorCode::Io,
-                format!("failed to query file length: {e}"),
-                false,
-            )
-        })?;
+        let file_len = file
+            .seek(SeekFrom::End(0))
+            .map_err(|e| io_error("failed to query file length", &e))?;
 
         if file_len < MIN_ENVELOPE_FILE_SIZE {
             return Err(LiliaError::new(
@@ -598,182 +638,66 @@ impl<F: Read + Write + Seek> DualHeaderEnvelope<F> {
             ));
         }
 
-        // 1. Read Front Header
-        let mut front_buf = [0u8; ENVELOPE_HEADER_SIZE];
-        file.seek(SeekFrom::Start(0)).map_err(|e| {
-            LiliaError::new(
-                ErrorCode::Io,
-                format!("failed to seek front header: {e}"),
-                false,
-            )
-        })?;
-        file.read_exact(&mut front_buf).map_err(|e| {
-            LiliaError::new(
-                ErrorCode::Io,
-                format!("failed to read front header: {e}"),
-                false,
-            )
-        })?;
-        let front_result = EnvelopeHeader::deserialize_from(&front_buf);
-
-        // 2. Read Rear Header
+        // 1. Read and verify both headers.
         let rear_offset = file_len - ENVELOPE_HEADER_SIZE as u64;
-        let mut rear_buf = [0u8; ENVELOPE_HEADER_SIZE];
-        file.seek(SeekFrom::Start(rear_offset)).map_err(|e| {
-            LiliaError::new(
-                ErrorCode::Io,
-                format!("failed to seek rear header: {e}"),
-                false,
-            )
-        })?;
-        file.read_exact(&mut rear_buf).map_err(|e| {
-            LiliaError::new(
-                ErrorCode::Io,
-                format!("failed to read rear header: {e}"),
-                false,
-            )
-        })?;
-        let rear_result = EnvelopeHeader::deserialize_from(&rear_buf);
+        let front_result =
+            EnvelopeHeader::deserialize_from(&read_header_at(&mut file, 0, "front")?);
+        let rear_result =
+            EnvelopeHeader::deserialize_from(&read_header_at(&mut file, rear_offset, "rear")?);
 
-        // 3. Evaluate Crash Recovery State Machine
+        // 2. Evaluate the crash recovery state machine: the newer intact header wins
+        //    and overwrites the stale or torn one.
         let (active_header, outcome) = match (front_result, rear_result) {
-            (Ok(front), Ok(rear)) => {
-                if front.generation == rear.generation {
-                    let gen = front.generation;
-                    (
-                        front,
-                        EnvelopeRecoveryOutcome::NominalSynced { generation: gen },
-                    )
-                } else if front.generation > rear.generation {
-                    // Front is newer: repair rear header
-                    let mut repair_header = front.clone();
-                    repair_header.role = HeaderRole::Rear;
-                    repair_header.serialize_into(&mut rear_buf);
-                    file.seek(SeekFrom::Start(rear_offset)).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to seek rear for sync: {e}"),
-                            false,
-                        )
-                    })?;
-                    file.write_all(&rear_buf).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to sync rear header: {e}"),
-                            false,
-                        )
-                    })?;
-                    file.flush().map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to flush rear sync: {e}"),
-                            false,
-                        )
-                    })?;
-
+            (Ok(front), Ok(rear)) => match front.generation.cmp(&rear.generation) {
+                Ordering::Equal => {
+                    let generation = front.generation;
+                    (front, EnvelopeRecoveryOutcome::NominalSynced { generation })
+                }
+                Ordering::Greater => {
+                    write_header_at(
+                        &mut file,
+                        rear_offset,
+                        &front,
+                        HeaderRole::Rear,
+                        "sync rear",
+                    )?;
                     let outcome = EnvelopeRecoveryOutcome::RearSyncedToNewerFront {
                         old_generation: rear.generation,
                         new_generation: front.generation,
                     };
                     (front, outcome)
-                } else {
-                    // Rear is newer: repair front header
-                    let mut repair_header = rear.clone();
-                    repair_header.role = HeaderRole::Front;
-                    repair_header.serialize_into(&mut front_buf);
-                    file.seek(SeekFrom::Start(0)).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to seek front for sync: {e}"),
-                            false,
-                        )
-                    })?;
-                    file.write_all(&front_buf).map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to sync front header: {e}"),
-                            false,
-                        )
-                    })?;
-                    file.flush().map_err(|e| {
-                        LiliaError::new(
-                            ErrorCode::Io,
-                            format!("failed to flush front sync: {e}"),
-                            false,
-                        )
-                    })?;
-
+                }
+                Ordering::Less => {
+                    write_header_at(&mut file, 0, &rear, HeaderRole::Front, "sync front")?;
                     let outcome = EnvelopeRecoveryOutcome::FrontSyncedToNewerRear {
                         old_generation: front.generation,
                         new_generation: rear.generation,
                     };
                     (rear, outcome)
                 }
-            }
+            },
             (Ok(front), Err(_rear_err)) => {
-                // Front header is intact, rear is damaged/torn: RESTORE REAR
-                let mut repair_header = front.clone();
-                repair_header.role = HeaderRole::Rear;
-                repair_header.serialize_into(&mut rear_buf);
-                file.seek(SeekFrom::Start(rear_offset)).map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to seek rear for repair: {e}"),
-                        false,
-                    )
-                })?;
-                file.write_all(&rear_buf).map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to repair rear header: {e}"),
-                        false,
-                    )
-                })?;
-                file.flush().map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to flush rear repair: {e}"),
-                        false,
-                    )
-                })?;
-
-                let gen = front.generation;
+                // Front header is intact, rear is damaged/torn: restore the rear.
+                write_header_at(
+                    &mut file,
+                    rear_offset,
+                    &front,
+                    HeaderRole::Rear,
+                    "repair rear",
+                )?;
+                let generation = front.generation;
                 (
                     front,
-                    EnvelopeRecoveryOutcome::RearRepairedFromFront { generation: gen },
+                    EnvelopeRecoveryOutcome::RearRepairedFromFront { generation },
                 )
             }
             (Err(_front_err), Ok(rear)) => {
-                // Front header is damaged/torn (Sector 0 failure), rear is intact: RESTORE FRONT (SECTOR 0)
-                let mut repair_header = rear.clone();
-                repair_header.role = HeaderRole::Front;
-                repair_header.serialize_into(&mut front_buf);
-                file.seek(SeekFrom::Start(0)).map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to seek front for repair: {e}"),
-                        false,
-                    )
-                })?;
-                file.write_all(&front_buf).map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to repair front header: {e}"),
-                        false,
-                    )
-                })?;
-                file.flush().map_err(|e| {
-                    LiliaError::new(
-                        ErrorCode::Io,
-                        format!("failed to flush front repair: {e}"),
-                        false,
-                    )
-                })?;
-
-                let gen = rear.generation;
+                // Front header is damaged/torn (sector 0 failure), rear is intact: restore sector 0.
+                write_header_at(&mut file, 0, &rear, HeaderRole::Front, "repair front")?;
+                let generation = rear.generation;
                 (
                     rear,
-                    EnvelopeRecoveryOutcome::FrontRepairedFromRear { generation: gen },
+                    EnvelopeRecoveryOutcome::FrontRepairedFromRear { generation },
                 )
             }
             (Err(front_err), Err(rear_err)) => {
@@ -900,10 +824,7 @@ impl<F: Read + Write + Seek> DualHeaderEnvelope<F> {
         if let Some(cs) = payload_checksum {
             self.header.payload_checksum = cs;
         }
-        self.header.updated_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        self.header.updated_at_ms = unix_millis();
 
         let mut buf = [0u8; ENVELOPE_HEADER_SIZE];
 
@@ -969,16 +890,18 @@ mod tests {
 
     #[test]
     fn test_header_serialization_roundtrip() {
-        let mut header = EnvelopeHeader::default();
-        header.generation = 42;
-        header.schema_version = 7;
-        header.payload_len = 1024 * 1024;
+        let mut header = EnvelopeHeader {
+            generation: 42,
+            schema_version: 7,
+            payload_len: 1024 * 1024,
+            ..EnvelopeHeader::default()
+        };
         header.set_database_id("liliadb-production-cluster-01");
         header.compression = CompressionProfile {
             algorithm: CompressionAlgorithm::Zstd,
             level: 3,
             flags: 0x0001,
-            dictionary_id: 0xDEADBEEFCAFE,
+            dictionary_id: 0xDEAD_BEEF_CAFE,
         };
 
         let key = b"very-strong-secret-passphrase-derived-key-32b!";
@@ -1005,7 +928,7 @@ mod tests {
         assert_eq!(decoded.database_id_str(), "liliadb-production-cluster-01");
         assert_eq!(decoded.compression.algorithm, CompressionAlgorithm::Zstd);
         assert_eq!(decoded.compression.level, 3);
-        assert_eq!(decoded.compression.dictionary_id, 0xDEADBEEFCAFE);
+        assert_eq!(decoded.compression.dictionary_id, 0xDEAD_BEEF_CAFE);
         assert_eq!(decoded.encryption.cipher, CipherAlgorithm::Aes256Gcm);
         assert_eq!(decoded.encryption.kdf_iterations, 100_000);
         assert!(decoded.encryption.verify_key(key));

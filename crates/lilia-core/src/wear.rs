@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+use crate::numeric::{approx_f64, ratio, round_to_u64};
+
 /// Flash wear tier categorization based on write rate and cumulative endurance budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -63,12 +65,11 @@ impl WearLevelingPolicy {
         let wear_factor = if current_rate_bps == 0 {
             0.0
         } else {
-            ((current_rate_bps as f64) / (budget_rate_bps as f64)).min(1.0)
+            ratio(current_rate_bps, budget_rate_bps).min(1.0)
         };
 
-        let span = (max_interval - base_interval) as f64;
-        let addition = span * wear_factor;
-        base_interval.saturating_add(addition.round() as u64)
+        let span = approx_f64(max_interval - base_interval);
+        base_interval.saturating_add(round_to_u64(span * wear_factor))
     }
 
     /// Determines the wear tier based on recent write rate and daily budget.
@@ -79,8 +80,8 @@ impl WearLevelingPolicy {
         cumulative_daily_bytes: u64,
     ) -> FlashWearTier {
         let budget_rate_bps = (self.target_daily_budget_bytes / 86_400).max(1);
-        let rate_ratio = (current_rate_bps as f64) / (budget_rate_bps as f64);
-        let daily_ratio = (cumulative_daily_bytes as f64) / (self.target_daily_budget_bytes as f64);
+        let rate_ratio = ratio(current_rate_bps, budget_rate_bps);
+        let daily_ratio = ratio(cumulative_daily_bytes, self.target_daily_budget_bytes);
 
         if daily_ratio > 1.5 || rate_ratio > 3.0 {
             FlashWearTier::Critical
@@ -107,7 +108,7 @@ pub struct FlashWearTelemetry {
     pub bytes_written_parity: u64,
     /// Physical bytes written to CAS blob storage.
     pub bytes_written_cas: u64,
-    /// Total fsync / fcntl F_FULLFSYNC calls executed.
+    /// Total fsync / fcntl `F_FULLFSYNC` calls executed.
     pub total_fsync_count: u64,
     /// Recent physical write rate in bytes per second.
     pub current_write_rate_bps: u64,
@@ -196,10 +197,9 @@ impl FlashWearTracker {
         if elapsed_ms >= 5_000 {
             // Window duration expired (5s sliding window): compute rate
             let win_bytes = self.window_bytes_written.swap(bytes, Ordering::Relaxed);
-            let rate = if elapsed_ms > 0 {
-                (win_bytes.saturating_mul(1_000)) / (elapsed_ms as u64)
-            } else {
-                0
+            let rate = match u64::try_from(elapsed_ms) {
+                Ok(elapsed) if elapsed > 0 => win_bytes.saturating_mul(1_000) / elapsed,
+                _ => 0,
             };
             self.last_computed_rate_bps.store(rate, Ordering::Relaxed);
             self.window_start_ms.store(now_ms, Ordering::Relaxed);
@@ -232,7 +232,7 @@ impl FlashWearTracker {
 
         let current_rate = if elapsed_ms >= 5_000 {
             let win_bytes = self.window_bytes_written.load(Ordering::Relaxed);
-            (win_bytes.saturating_mul(1_000)) / (elapsed_ms as u64)
+            win_bytes.saturating_mul(1_000) / elapsed_ms.unsigned_abs()
         } else {
             self.last_computed_rate_bps.load(Ordering::Relaxed)
         };
@@ -240,11 +240,7 @@ impl FlashWearTracker {
         let adaptive_interval =
             policy.adaptive_interval(policy.nominal_fsync_interval_ms, current_rate);
         let wear_tier = policy.classify_tier(current_rate, total);
-        let daily_budget_percent = if policy.target_daily_budget_bytes > 0 {
-            ((total as f64) / (policy.target_daily_budget_bytes as f64)) * 100.0
-        } else {
-            0.0
-        };
+        let daily_budget_percent = ratio(total, policy.target_daily_budget_bytes) * 100.0;
 
         FlashWearTelemetry {
             total_physical_bytes: total,

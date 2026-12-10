@@ -1,6 +1,6 @@
-//! Native Query Compilation via Cranelift (LiliaDB JIT).
+//! Native Query Compilation via Cranelift (`LiliaDB` JIT).
 //!
-//! Compiles query predicates directly into host machine code (x86_64 / ARM64)
+//! Compiles query predicates directly into host machine code (`x86_64` / ARM64)
 //! executing in hardware CPU registers, achieving 5x to 20x faster filtering
 //! compared to recursive AST interpretation.
 
@@ -26,6 +26,10 @@ use crate::json::{BinaryDoc, Expr};
 use crate::Result;
 
 /// Compiles an AST filter expression into a native machine code predicate.
+///
+/// # Errors
+/// Returns an error if the host ISA is unsupported or the expression cannot be
+/// JIT-compiled (see [`JitCompiler::compile`]).
 #[cfg(all(not(target_arch = "wasm32"), feature = "jit"))]
 pub fn compile_predicate(expr: &Expr) -> Result<CompiledPredicate> {
     let compiler = JitCompiler::new()?;

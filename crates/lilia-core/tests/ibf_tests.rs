@@ -49,7 +49,7 @@ fn test_strata_estimator_normal_path_with_sized_ibf_reconciliation() {
 
     // Step 1: Strata estimation
     let estimate = strata_a.estimate_difference(&strata_b).unwrap();
-    println!("Estimate result: {:?}", estimate);
+    println!("Estimate result: {estimate:?}");
     assert!(
         !estimate.fully_decoded,
         "100 differences should exceed stratum 0 capacity"

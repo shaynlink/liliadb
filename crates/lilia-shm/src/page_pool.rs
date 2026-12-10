@@ -65,6 +65,7 @@ impl<'a> ShmPagePool<'a> {
 
     /// Read a page snapshot zero-copy.
     #[inline]
+    #[must_use]
     pub fn read_page(&self, page_id: u32) -> Option<ShmPageRef<'a>> {
         let idx = page_id as usize;
         if idx >= self.num_pages {
@@ -112,11 +113,13 @@ impl<'a> ShmPagePool<'a> {
     }
 
     #[inline]
+    #[must_use]
     pub fn page_size(&self) -> usize {
         self.page_size
     }
 
     #[inline]
+    #[must_use]
     pub fn num_pages(&self) -> usize {
         self.num_pages
     }

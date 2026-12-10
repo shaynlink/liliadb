@@ -50,9 +50,9 @@ impl ShmReader {
         };
 
         Ok(Self {
-            segment,
-            header,
             participant,
+            header,
+            segment,
         })
     }
 
@@ -106,6 +106,7 @@ impl ShmReader {
 
     /// Read a key-value record zero-copy directly from shared memory (< 50 nanoseconds).
     #[inline]
+    #[must_use]
     pub fn get<'a>(&'a self, space: &str, key: &[u8]) -> Option<ShmZeroCopyEntry<'a>> {
         if let Some(ref p) = self.participant {
             p.pin_epoch(self.header.global_epoch.load(Ordering::Acquire));
@@ -124,6 +125,7 @@ impl ShmReader {
 
     /// Read a binary JSON record zero-copy directly from shared memory (< 50 nanoseconds).
     #[inline]
+    #[must_use]
     pub fn json_get<'a>(&'a self, space: &str, id: &str) -> Option<ShmZeroCopyJson<'a>> {
         let entry = self.get(space, id.as_bytes())?;
         let id_str = std::str::from_utf8(entry.key).ok()?;
@@ -148,6 +150,7 @@ impl ShmReader {
 
     /// Read an archived typed struct directly from shared memory (0 nanosecond cast).
     #[inline]
+    #[must_use]
     pub fn get_archived<'a, T: rkyv::Archive>(
         &'a self,
         space: &str,
@@ -178,6 +181,7 @@ impl ShmReader {
 
     /// Read an archived JSON document directly from shared memory (0 nanosecond cast).
     #[inline]
+    #[must_use]
     pub fn get_archived_doc<'a>(
         &'a self,
         space: &str,
@@ -189,6 +193,7 @@ impl ShmReader {
 
     /// Read an archived JSON document view directly from shared memory (0 nanosecond cast).
     #[inline]
+    #[must_use]
     pub fn get_archived_json<'a>(
         &'a self,
         space: &str,
@@ -200,6 +205,7 @@ impl ShmReader {
 
     /// Read an archived JSON document and extract a string slice zero-copy directly from shared memory.
     #[inline]
+    #[must_use]
     pub fn json_extract_str_zero_copy<'a>(
         &'a self,
         space: &str,
@@ -212,43 +218,32 @@ impl ShmReader {
 
     /// Read an archived JSON document and extract an integer zero-copy directly from shared memory.
     #[inline]
-    pub fn json_extract_i64_zero_copy(
-        &self,
-        space: &str,
-        id: &str,
-        path: &str,
-    ) -> Option<i64> {
+    #[must_use]
+    pub fn json_extract_i64_zero_copy(&self, space: &str, id: &str, path: &str) -> Option<i64> {
         let doc = self.get_archived_doc(space, id)?;
         doc.extract_i64(path)
     }
 
     /// Read an archived JSON document and extract a float zero-copy directly from shared memory.
     #[inline]
-    pub fn json_extract_f64_zero_copy(
-        &self,
-        space: &str,
-        id: &str,
-        path: &str,
-    ) -> Option<f64> {
+    #[must_use]
+    pub fn json_extract_f64_zero_copy(&self, space: &str, id: &str, path: &str) -> Option<f64> {
         let doc = self.get_archived_doc(space, id)?;
         doc.extract_f64(path)
     }
 
     /// Read an archived JSON document and extract a boolean zero-copy directly from shared memory.
     #[inline]
-    pub fn json_extract_bool_zero_copy(
-        &self,
-        space: &str,
-        id: &str,
-        path: &str,
-    ) -> Option<bool> {
+    #[must_use]
+    pub fn json_extract_bool_zero_copy(&self, space: &str, id: &str, path: &str) -> Option<bool> {
         let doc = self.get_archived_doc(space, id)?;
         doc.extract_bool(path)
     }
 
     /// Read a snapshot page zero-copy.
     #[inline]
-    pub fn read_page<'a>(&'a self, page_id: u32) -> Option<ShmPageRef<'a>> {
+    #[must_use]
+    pub fn read_page(&self, page_id: u32) -> Option<ShmPageRef<'_>> {
         self.page_pool().read_page(page_id)
     }
 
@@ -260,6 +255,7 @@ impl ShmReader {
     }
 
     /// Check if the primary writer process is still alive.
+    #[must_use]
     pub fn is_writer_alive(&self) -> bool {
         let writer_pid = self.header.writer_pid.load(Ordering::Acquire);
         if writer_pid == 0 {

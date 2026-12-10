@@ -8,7 +8,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use lilia_core::{
     AutoEmbedConfig, BuiltinModel, CollectionKind, EmbedStatus, Embedder, ErrorCode, FlePolicy,

@@ -438,7 +438,7 @@ Read the full report in [Official Performance Benchmarks](docs/benchmarks.md) an
   - `lilia-embed`: Text embedding backend (candle) for auto-embedded JSON collections.
   - `lilia-analytics`: Vectorized analytics engine (Apache Arrow columnar segments, DataFusion), used by the `analytics` feature of `lilia-storage-sqlite`.
   - `lilia-ffi`: Universal C-ABI FFI wrapper for mobile and foreign language bindings.
-  - `lilia-protocol`: Binary MessagePack IPC framing, handshake, and streaming request/response envelopes.
+  - `lilia-protocol`: Zero-copy rkyv IPC framing, handshake, and streaming request/response envelopes.
   - `lilia-plugin-api`: Plugin C-ABI, trust store, and ed25519 signature verification.
   - `lilia-graph`: Graph reachability and adjacency engine.
   - `lilia-wasm`: WebAssembly core and OPFS/in-memory VFS bindings.

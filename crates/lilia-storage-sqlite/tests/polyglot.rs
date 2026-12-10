@@ -267,7 +267,7 @@ fn test_zero_wal_writes_and_no_disk_duplication() {
 
     // Initial WAL size (or non-existent)
     let initial_wal_size = if wal_path.exists() {
-        std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0)
+        std::fs::metadata(&wal_path).map_or(0, |m| m.len())
     } else {
         0
     };
@@ -281,7 +281,7 @@ fn test_zero_wal_writes_and_no_disk_duplication() {
 
     // After read queries, WAL size must not grow
     let post_wal_size = if wal_path.exists() {
-        std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0)
+        std::fs::metadata(&wal_path).map_or(0, |m| m.len())
     } else {
         0
     };

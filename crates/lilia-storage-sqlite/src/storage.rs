@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use lilia_sqlite_native::NativeConnection;
 
@@ -989,6 +989,16 @@ pub(crate) fn sql_int(value: usize) -> i64 {
 /// Count, size or position read from a non-negative SQLite integer; a negative value reads as 0.
 pub(crate) fn sql_count(value: i64) -> usize {
     usize::try_from(value).unwrap_or_default()
+}
+
+/// SQLite integer for an unsigned quantity such as a byte budget: saturates at `i64::MAX`.
+pub(crate) fn sql_u64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// Unsigned quantity read from a non-negative SQLite integer; a negative value reads as 0.
+pub(crate) fn sql_u64_value(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or_default()
 }
 
 pub(crate) fn normalize_limit(limit: u32) -> i64 {

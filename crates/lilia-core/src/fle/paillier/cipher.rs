@@ -101,7 +101,7 @@ impl PaillierCiphertext {
 #[must_use]
 pub fn encrypt_i64(pk: &PaillierPublicKey, val: i64) -> PaillierCiphertext {
     let m = if val >= 0 {
-        BigUint::from(val as u64)
+        BigUint::from(val.unsigned_abs())
     } else {
         let abs_val = val.unsigned_abs();
         &pk.n - (BigUint::from(abs_val) % &pk.n)
@@ -112,11 +112,15 @@ pub fn encrypt_i64(pk: &PaillierPublicKey, val: i64) -> PaillierCiphertext {
 
 /// Encrypts a 64-bit float using fixed-point scaling factor $10^{\text{scale}}$.
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "`as` saturates out-of-range values and maps NaN to 0, the documented clamping of the fixed-point encoding"
+)]
 pub fn encrypt_f64(pk: &PaillierPublicKey, val: f64, scale: u8) -> PaillierCiphertext {
     let multiplier = 10f64.powi(i32::from(scale));
     let int_val = (val * multiplier).round() as i64;
     let m = if int_val >= 0 {
-        BigUint::from(int_val as u64)
+        BigUint::from(int_val.unsigned_abs())
     } else {
         let abs_val = int_val.unsigned_abs();
         &pk.n - (BigUint::from(abs_val) % &pk.n)
@@ -171,23 +175,23 @@ pub fn decrypt_i64(
     let half_n = &pk.n >> 1;
     if m > half_n {
         let neg = &pk.n - m;
-        let val_u64 = neg.to_u64().ok_or_else(|| {
-            LiliaError::new(
-                ErrorCode::InvalidInput,
-                "decrypted negative value overflows i64",
-                false,
-            )
-        })?;
-        Ok(-(val_u64 as i64))
+        neg.to_u64()
+            .and_then(|magnitude| 0_i64.checked_sub_unsigned(magnitude))
+            .ok_or_else(|| {
+                LiliaError::new(
+                    ErrorCode::InvalidInput,
+                    "decrypted negative value overflows i64",
+                    false,
+                )
+            })
     } else {
-        let val_u64 = m.to_u64().ok_or_else(|| {
+        m.to_i64().ok_or_else(|| {
             LiliaError::new(
                 ErrorCode::InvalidInput,
                 "decrypted positive value overflows i64",
                 false,
             )
-        })?;
-        Ok(val_u64 as i64)
+        })
     }
 }
 
@@ -195,6 +199,10 @@ pub fn decrypt_i64(
 ///
 /// # Errors
 /// Returns `InvalidInput` if decrypted number cannot fit into `i64`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the API returns f64, so magnitudes above 2^53 round like any f64"
+)]
 pub fn decrypt_f64(
     sk: &PaillierPrivateKey,
     pk: &PaillierPublicKey,

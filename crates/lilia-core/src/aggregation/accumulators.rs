@@ -63,7 +63,7 @@ impl SumAccumulator {
 ///
 /// Multiplies encrypted residues modulo $n^2$ in memory without ever decrypting
 /// intermediate values, ensuring zero plaintext exposure in RAM:
-/// $$acc = \prod_{i=1}^k c_i \pmod{n^2}$$
+/// $$acc = \prod_{i=1}^k `c_i` \pmod{n^2}$$
 #[derive(Debug, Clone)]
 pub struct HomomorphicSumAccumulator {
     public_key: Arc<PaillierPublicKey>,

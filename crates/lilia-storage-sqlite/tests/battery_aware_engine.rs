@@ -32,7 +32,7 @@ fn seed_logs(db: &Database, count: usize) {
             } else {
                 "INFO"
             };
-            stmt.bind_int64(1, i as i64).unwrap();
+            stmt.bind_int64(1, i64::try_from(i).unwrap()).unwrap();
             stmt.bind_text_transient(2, level).unwrap();
             stmt.bind_text_transient(3, &format!("Event log message number {i}"))
                 .unwrap();
@@ -74,7 +74,7 @@ fn test_battery_aware_profiling_and_pedagogical_recommendation() {
     // Validate predicted savings is high (typically ~96%)
     let savings = diag.energy_savings_percent.unwrap_or(0.0);
     assert!(
-        savings >= 80.0 && savings <= 99.0,
+        (80.0..=99.0).contains(&savings),
         "Expected high predicted savings, got {savings}%"
     );
 
@@ -104,8 +104,8 @@ fn test_battery_aware_profiling_and_pedagogical_recommendation() {
         row[3],
         Value::String("FULL_TABLE_SCAN_DETECTED".to_string())
     );
-    let sql_rec = row[4].as_str().unwrap();
-    assert!(sql_rec.contains("Créer l'index partiel idx_logs_error"));
+    let recommendation = row[4].as_str().unwrap();
+    assert!(recommendation.contains("Créer l'index partiel idx_logs_error"));
 
     // 3. Apply the recommended partial index
     db.sql_query(

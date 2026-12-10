@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use arrow::array::{Array, AsArray};
-use arrow::datatypes::*;
+use arrow::datatypes::{
+    DataType, Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type, UInt16Type,
+    UInt32Type, UInt64Type, UInt8Type,
+};
 use arrow::record_batch::RecordBatch;
 use lilia_core::{ErrorCode, LiliaError, Result};
 use lilia_sqlite_native::{VTabValue, VirtualCursor};
@@ -105,10 +108,13 @@ impl VirtualCursor for ArrowBatchCursor {
         let Some(ref batch) = self.current_batch else {
             return Ok(VTabValue::Null);
         };
-        if col < 0 || (col as usize) >= batch.num_columns() {
+        let Some(col) = usize::try_from(col)
+            .ok()
+            .filter(|&col| col < batch.num_columns())
+        else {
             return Ok(VTabValue::Null);
-        }
-        let array = batch.column(col as usize);
+        };
+        let array = batch.column(col);
         Ok(array_value_to_vtab(array.as_ref(), self.row_idx))
     }
 
@@ -124,7 +130,7 @@ fn array_value_to_vtab(array: &dyn Array, row_idx: usize) -> VTabValue {
     match array.data_type() {
         DataType::Boolean => {
             let b = array.as_boolean().value(row_idx);
-            VTabValue::Int(if b { 1 } else { 0 })
+            VTabValue::Int(i64::from(b))
         }
         DataType::Int8 => {
             let v = array.as_primitive::<Int8Type>().value(row_idx);
@@ -156,7 +162,11 @@ fn array_value_to_vtab(array: &dyn Array, row_idx: usize) -> VTabValue {
         }
         DataType::UInt64 => {
             let v = array.as_primitive::<UInt64Type>().value(row_idx);
-            VTabValue::Int(v as i64)
+            // SQLite integers are signed: values above i64::MAX become REAL, as SQLite does.
+            i64::try_from(v).map_or_else(
+                |_| VTabValue::Float(lilia_core::numeric::approx_f64(v)),
+                VTabValue::Int,
+            )
         }
         DataType::Float32 => {
             let v = array.as_primitive::<Float32Type>().value(row_idx);

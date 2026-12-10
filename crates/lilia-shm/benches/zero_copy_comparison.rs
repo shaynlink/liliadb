@@ -6,7 +6,16 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use lilia_core::json::{access_archived_doc, access_archived_doc_unchecked, JsonDocument};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq))]
 pub struct BenchProfile {
     pub name: String,
@@ -15,7 +24,16 @@ pub struct BenchProfile {
     pub score: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq))]
 pub struct BenchUser {
     pub id: u64,
@@ -103,7 +121,9 @@ fn bench_zero_copy_comparison(c: &mut Criterion) {
     // Typed rkyv: 0 ns unchecked cast in trusted memory (1 machine instruction!)
     group.bench_function("6_rkyv_typed_unchecked_0ns", |b| {
         b.iter(|| {
-            let u = unsafe { lilia_core::access_archived_unchecked::<BenchUser>(black_box(&typed_rkyv_bytes)) };
+            let u = unsafe {
+                lilia_core::access_archived_unchecked::<BenchUser>(black_box(&typed_rkyv_bytes))
+            };
             let email = u.profile.email.as_str();
             black_box(email);
         });

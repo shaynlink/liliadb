@@ -25,6 +25,10 @@ impl std::fmt::Debug for Gf256 {
 impl Gf256 {
     /// Initializes exponential and logarithm tables for GF(2^8).
     #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the loop keeps `i < 255` and reduces `x` below 256, so both fit in a u8"
+    )]
     pub const fn new() -> Self {
         let mut exp = [0u8; 512];
         let mut log = [0u8; 256];
@@ -48,21 +52,21 @@ impl Gf256 {
     }
 
     /// Addition in GF(2^8): bitwise XOR.
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub const fn add(&self, a: u8, b: u8) -> u8 {
         a ^ b
     }
 
     /// Subtraction in GF(2^8): identical to addition (bitwise XOR).
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub const fn sub(&self, a: u8, b: u8) -> u8 {
         a ^ b
     }
 
     /// Multiplication in GF(2^8).
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub const fn mul(&self, a: u8, b: u8) -> u8 {
         if a == 0 || b == 0 {
@@ -78,7 +82,7 @@ impl Gf256 {
     ///
     /// # Errors
     /// Returns an error if attempting to divide by zero.
-    #[inline(always)]
+    #[inline]
     pub fn div(&self, a: u8, b: u8) -> Result<u8> {
         if b == 0 {
             return Err(LiliaError::new(
@@ -100,7 +104,7 @@ impl Gf256 {
     ///
     /// # Errors
     /// Returns an error if `a == 0`.
-    #[inline(always)]
+    #[inline]
     pub fn inv(&self, a: u8) -> Result<u8> {
         if a == 0 {
             return Err(LiliaError::new(
@@ -131,9 +135,9 @@ pub static GF: Gf256 = Gf256::new();
 pub struct ReedSolomon {
     data_shards: usize,
     parity_shards: usize,
-    /// Generator matrix of size (data_shards + parity_shards) x data_shards.
-    /// Top (data_shards x data_shards) is Identity matrix.
-    /// Bottom (parity_shards x data_shards) is Cauchy matrix.
+    /// Generator matrix of size (`data_shards` + `parity_shards`) x `data_shards`.
+    /// Top (`data_shards` x `data_shards`) is Identity matrix.
+    /// Bottom (`parity_shards` x `data_shards`) is Cauchy matrix.
     matrix: Vec<Vec<u8>>,
 }
 
@@ -169,9 +173,9 @@ impl ReedSolomon {
         // Bottom m rows: Cauchy matrix C[i][j] = 1 / (x_i ^ y_j)
         // With x_i = i, y_j = m + j.
         for i in 0..parity_shards {
-            let x = i as u8;
+            let x = gf_index(i)?;
             for (j, cell) in matrix[data_shards + i].iter_mut().enumerate() {
-                let y = (parity_shards + j) as u8;
+                let y = gf_index(parity_shards + j)?;
                 let diff = GF.add(x, y);
                 *cell = GF.inv(diff)?;
             }
@@ -257,15 +261,7 @@ impl ReedSolomon {
             let row = &self.matrix[self.data_shards + p_idx];
             for (d_idx, d_buf) in data.iter().enumerate() {
                 let coeff = row[d_idx];
-                if coeff == 1 {
-                    for (dst, &src) in p_buf.iter_mut().zip(d_buf.iter()) {
-                        *dst ^= src;
-                    }
-                } else if coeff != 0 {
-                    for (dst, &src) in p_buf.iter_mut().zip(d_buf.iter()) {
-                        *dst ^= GF.mul(coeff, src);
-                    }
-                }
+                mul_accumulate(p_buf, d_buf, coeff);
             }
         }
 
@@ -302,6 +298,19 @@ impl ReedSolomon {
         if erased_indices.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(&invalid) = erased_indices
+            .iter()
+            .find(|&&idx| idx >= self.total_shards())
+        {
+            return Err(LiliaError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "erased shard index {invalid} is out of range for {} shards",
+                    self.total_shards()
+                ),
+                false,
+            ));
+        }
 
         // Determine shard byte length from first surviving shard
         let shard_len = shards
@@ -317,17 +326,29 @@ impl ReedSolomon {
                 )
             })?;
 
-        // Collect k surviving shards
+        // Collect k surviving shards, which must all share the same length.
         let mut submatrix = Vec::with_capacity(self.data_shards);
-        let mut surviving_indices = Vec::with_capacity(self.data_shards);
+        let mut surviving: Vec<(usize, &[u8])> = Vec::with_capacity(self.data_shards);
 
-        for (idx, shard_opt) in shards.iter().enumerate() {
-            if shard_opt.is_some() && !erased_indices.contains(&idx) {
-                submatrix.push(self.matrix[idx].clone());
-                surviving_indices.push(idx);
-                if submatrix.len() == self.data_shards {
-                    break;
-                }
+        for (idx, shard) in shards.iter().enumerate() {
+            let Some(shard) = *shard else { continue };
+            if erased_indices.contains(&idx) {
+                continue;
+            }
+            if shard.len() != shard_len {
+                return Err(LiliaError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "shard {idx} is {} bytes, expected {shard_len} like the other shards",
+                        shard.len()
+                    ),
+                    false,
+                ));
+            }
+            submatrix.push(self.matrix[idx].clone());
+            surviving.push((idx, shard));
+            if submatrix.len() == self.data_shards {
+                break;
             }
         }
 
@@ -351,26 +372,14 @@ impl ReedSolomon {
 
         for d_idx in 0..self.data_shards {
             // Check if data shard is already surviving
-            if let Some(pos) = surviving_indices.iter().position(|&s| s == d_idx) {
-                let surviving = shards[surviving_indices[pos]].expect("present shard");
-                reconstructed_data[d_idx].copy_from_slice(surviving);
+            if let Some(&(_, shard)) = surviving.iter().find(|(idx, _)| *idx == d_idx) {
+                reconstructed_data[d_idx].copy_from_slice(shard);
             } else {
                 // Recover data shard d_idx via inverted matrix row d_idx
                 let inv_row = &inverted[d_idx];
-                for (s_idx, &surv_pos) in surviving_indices.iter().enumerate() {
+                for (s_idx, &(_, surv_buf)) in surviving.iter().enumerate() {
                     let coeff = inv_row[s_idx];
-                    let surv_buf = shards[surv_pos].expect("present shard");
-                    if coeff == 1 {
-                        for (dst, &src) in reconstructed_data[d_idx].iter_mut().zip(surv_buf.iter())
-                        {
-                            *dst ^= src;
-                        }
-                    } else if coeff != 0 {
-                        for (dst, &src) in reconstructed_data[d_idx].iter_mut().zip(surv_buf.iter())
-                        {
-                            *dst ^= GF.mul(coeff, src);
-                        }
-                    }
+                    mul_accumulate(&mut reconstructed_data[d_idx], surv_buf, coeff);
                 }
             }
         }
@@ -387,15 +396,7 @@ impl ReedSolomon {
                 let row = &self.matrix[self.data_shards + p_idx];
                 for (d_idx, d_buf) in reconstructed_data.iter().enumerate() {
                     let coeff = row[d_idx];
-                    if coeff == 1 {
-                        for (dst, &src) in parity_buf.iter_mut().zip(d_buf.iter()) {
-                            *dst ^= src;
-                        }
-                    } else if coeff != 0 {
-                        for (dst, &src) in parity_buf.iter_mut().zip(d_buf.iter()) {
-                            *dst ^= GF.mul(coeff, src);
-                        }
-                    }
+                    mul_accumulate(&mut parity_buf, d_buf, coeff);
                 }
                 results.push((erased, parity_buf));
             }
@@ -403,6 +404,31 @@ impl ReedSolomon {
 
         Ok(results)
     }
+}
+
+/// Adds `coeff * src` to `dst` element-wise in GF(2^8), skipping the
+/// multiplication for the common coefficients 0 and 1.
+fn mul_accumulate(dst: &mut [u8], src: &[u8], coeff: u8) {
+    match coeff {
+        0 => {}
+        1 => dst.iter_mut().zip(src).for_each(|(d, &s)| *d ^= s),
+        _ => dst
+            .iter_mut()
+            .zip(src)
+            .for_each(|(d, &s)| *d ^= GF.mul(coeff, s)),
+    }
+}
+
+/// Converts a shard index to a GF(2^8) element. Constructors cap the total
+/// shard count at 256, so every valid index fits.
+fn gf_index(index: usize) -> Result<u8> {
+    u8::try_from(index).map_err(|_| {
+        LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("shard index {index} does not fit in GF(2^8)"),
+            false,
+        )
+    })
 }
 
 /// Inverts a square matrix in GF(2^8) using Gauss-Jordan elimination.
@@ -503,7 +529,7 @@ impl ParityConfig {
     /// Validates parameters.
     ///
     /// # Errors
-    /// Returns error if data_shards is 0 or total shards > 256.
+    /// Returns error if `data_shards` is 0 or total shards > 256.
     pub fn validate(&self) -> Result<()> {
         if self.data_shards == 0 || self.parity_shards == 0 {
             return Err(LiliaError::new(
@@ -642,5 +668,20 @@ mod tests {
             orig_hash, corrupted_hash,
             "bitflip must be detected by BLAKE3"
         );
+    }
+
+    #[test]
+    fn test_reconstruct_rejects_invalid_input_instead_of_panicking() {
+        let rs = ReedSolomon::new(2, 1).unwrap();
+        let a = [1u8, 2, 3, 4];
+        let short = [5u8, 6];
+
+        let mismatched = [Some(&a[..]), Some(&short[..]), None];
+        let err = rs.reconstruct_erased(&mismatched, &[2]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+
+        let shards = [Some(&a[..]), None, None];
+        let err = rs.reconstruct_erased(&shards, &[3]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
     }
 }

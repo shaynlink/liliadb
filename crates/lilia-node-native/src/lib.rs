@@ -7,14 +7,17 @@
 )]
 
 mod helpers;
+mod serde_bridge;
 
 use std::sync::{Arc, Mutex};
 
 use lilia_core::timeseries::{downsample_points, TimeSeriesLifecyclePolicy, TimeSeriesPoint};
 use lilia_graph::DatabaseGraphExt;
+use lilia_protocol::{Request, Response};
 use lilia_storage_sqlite::Database;
-use napi::bindgen_prelude::{Buffer, Result};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Error, Result, Status};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::{Env, Unknown};
 use napi_derive::napi;
 
 use helpers::{
@@ -22,6 +25,7 @@ use helpers::{
     parse_aggregation, parse_direction, parse_element_type, parse_hlc, parse_metric, parse_params,
     run_async, to_json_string, vector_hits_to_native,
 };
+use serde_bridge::BatchTask;
 
 #[napi]
 #[derive(Debug)]
@@ -252,6 +256,27 @@ pub fn geo_coords_to_geopoly(coords_json: String) -> Result<String> {
     let pairs: Vec<[f64; 2]> = from_json_str(&coords_json)?;
     let coords: Vec<(f64, f64)> = pairs.into_iter().map(|[lon, lat]| (lon, lat)).collect();
     Ok(lilia_core::coords_to_geopoly_json(&coords))
+}
+
+// Daemon IPC codec: the daemon speaks length-prefixed rkyv frames, which only
+// Rust can lay out. JavaScript hands over plain request objects and receives
+// plain response objects; the archive format never leaves Rust.
+
+/// Encode one daemon request into a complete length-prefixed rkyv frame.
+#[napi]
+pub fn encode_daemon_request(env: &Env, request: Unknown) -> Result<Buffer> {
+    let request: Request = env.from_js_value(request)?;
+    lilia_protocol::encode_frame(&request)
+        .map(Buffer::from)
+        .map_err(|error| Error::new(Status::InvalidArg, error.to_string()))
+}
+
+/// Validate and decode one daemon response frame payload (without its length prefix).
+#[napi]
+pub fn decode_daemon_response(env: &Env, payload: Buffer) -> Result<Unknown<'_>> {
+    let response: Response = lilia_protocol::decode_frame_payload(&payload)
+        .map_err(|error| Error::new(Status::InvalidArg, error.to_string()))?;
+    env.to_js_value(&response)
 }
 
 #[napi]
@@ -747,27 +772,19 @@ impl NativeDatabase {
     // Batch & SQL
     // -----------------------------------------------------------------------
 
-    #[napi]
-    pub async fn batch(&self, operations_json: String) -> Result<String> {
-        run_async(&self.inner, move |db| {
-            helpers::batch_json(db, &operations_json)
-        })
-        .await
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn batch(&self, env: &Env, operations: Unknown) -> Result<AsyncTask<BatchTask>> {
+        Ok(AsyncTask::new(BatchTask::new(
+            &self.inner,
+            env.from_js_value(operations)?,
+        )))
     }
 
     #[napi]
-    pub fn batch_sync(&self, operations_json: String) -> Result<String> {
-        helpers::batch_json(&self.inner, &operations_json)
-    }
-
-    #[napi]
-    pub async fn batch_msgpack(&self, payload: Buffer) -> Result<Buffer> {
-        run_async(&self.inner, move |db| helpers::batch_msgpack(db, &payload)).await
-    }
-
-    #[napi]
-    pub fn batch_msgpack_sync(&self, payload: Buffer) -> Result<Buffer> {
-        helpers::batch_msgpack(&self.inner, &payload)
+    pub fn batch_sync<'env>(&self, env: &'env Env, operations: Unknown) -> Result<Unknown<'env>> {
+        let operations: Vec<lilia_core::BatchOperation> = env.from_js_value(operations)?;
+        let results = self.inner.batch(&operations).map_err(napi_error)?;
+        env.to_js_value(&results)
     }
 
     #[napi]
@@ -795,12 +812,12 @@ impl NativeDatabase {
         let mut config = lilia_storage_sqlite::WasmUdfConfig::default();
         if let Some(mem) = memory_limit_bytes {
             if mem > 0 {
-                config.memory_limit_bytes = mem as usize;
+                config.memory_limit_bytes = usize::try_from(mem).unwrap_or(usize::MAX);
             }
         }
         if let Some(fuel) = fuel_limit {
             if fuel > 0 {
-                config.fuel_limit = fuel as u64;
+                config.fuel_limit = fuel.unsigned_abs();
             }
         }
         self.inner

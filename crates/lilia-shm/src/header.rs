@@ -108,7 +108,7 @@ impl ShmHeader {
 
         let arena_capacity = (capacity_bytes - arena_offset) as u64;
 
-        let header = &mut *(ptr as *mut Self);
+        let header = &mut *ptr.cast::<Self>();
         header.magic = SHM_MAGIC;
         header.version = SHM_VERSION;
         header.flags = 0;
@@ -149,11 +149,11 @@ impl ShmHeader {
                 available: capacity_bytes,
             });
         }
-        let header = &*(ptr as *const Self);
+        let header = &*ptr.cast::<Self>();
         if header.magic != SHM_MAGIC {
             return Err(ShmError::CorruptHeader(format!(
                 "invalid magic header {:?}",
-                &header.magic
+                header.magic
             )));
         }
         if header.version != SHM_VERSION {
@@ -178,9 +178,9 @@ pub(crate) fn align_up(offset: usize, align: usize) -> usize {
 }
 
 #[inline]
+#[must_use]
 pub fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }

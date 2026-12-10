@@ -385,7 +385,7 @@ pub fn execute_group_by<I: Iterator<Item = Result<StreamDocument>>>(
     upstream: I,
     group_key_field: Option<&str>,
     aggregates: &[Aggregate],
-    keys: Option<Arc<KeyRegistry>>,
+    keys: Option<&Arc<KeyRegistry>>,
 ) -> Result<Vec<Value>> {
     let mut groups: HashMap<String, Vec<RunningAccumulator>> = HashMap::new();
 
@@ -400,7 +400,7 @@ pub fn execute_group_by<I: Iterator<Item = Result<StreamDocument>>>(
         let accs = groups.entry(key).or_insert_with(|| {
             aggregates
                 .iter()
-                .map(|agg| RunningAccumulator::from_aggregate(agg, keys.as_ref().map(Arc::clone)))
+                .map(|agg| RunningAccumulator::from_aggregate(agg, keys.map(Arc::clone)))
                 .collect()
         });
 

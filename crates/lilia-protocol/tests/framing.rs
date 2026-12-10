@@ -20,6 +20,43 @@ async fn frame_round_trip() {
     ));
 }
 
+#[test]
+fn sync_frame_round_trip_from_unaligned_buffer() {
+    use lilia_protocol::{decode_frame_payload, encode_frame, FRAME_HEADER_BYTES};
+
+    let request = Request {
+        id: "018f0000-0000-7000-8000-000000000002".into(),
+        token: "secret".into(),
+        deadline_ms: Some(5_000),
+        operation: Operation::Handshake { major: 1, minor: 2 },
+    };
+    let frame = encode_frame(&request).expect("encode frame");
+    let length = u32::from_be_bytes(frame[..FRAME_HEADER_BYTES].try_into().expect("header"));
+    assert_eq!(length as usize, frame.len() - FRAME_HEADER_BYTES);
+
+    // Shift the payload by one byte so it can never be 16-byte aligned, as with
+    // a slice of a socket buffer owned by a foreign runtime.
+    let mut shifted = vec![0_u8];
+    shifted.extend_from_slice(&frame[FRAME_HEADER_BYTES..]);
+    let decoded: Request = decode_frame_payload(&shifted[1..]).expect("decode payload");
+    assert_eq!(decoded.id, request.id);
+    assert_eq!(decoded.deadline_ms, Some(5_000));
+    assert!(matches!(
+        decoded.operation,
+        Operation::Handshake { major: 1, minor: 2 }
+    ));
+}
+
+#[test]
+fn sync_decode_rejects_empty_and_malformed_payloads() {
+    use lilia_protocol::decode_frame_payload;
+
+    let empty = decode_frame_payload::<Request>(&[]).expect_err("empty payload rejected");
+    assert_eq!(empty.kind(), std::io::ErrorKind::InvalidData);
+    let garbage = decode_frame_payload::<Request>(&[0xff; 64]).expect_err("garbage rejected");
+    assert_eq!(garbage.kind(), std::io::ErrorKind::InvalidData);
+}
+
 #[tokio::test]
 async fn rejects_empty_frame() {
     use tokio::io::AsyncWriteExt;
@@ -107,7 +144,9 @@ async fn rkyv_zero_copy_frame_round_trip() {
     };
 
     let writer = tokio::spawn(async move {
-        write_archived_frame(&mut client, &msg).await.expect("write archived frame");
+        write_archived_frame(&mut client, &msg)
+            .await
+            .expect("write archived frame");
     });
 
     let mut buf = AlignedVec::new();

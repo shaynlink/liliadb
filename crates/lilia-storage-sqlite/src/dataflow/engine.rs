@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lilia_core::{BatchOperation, Diff, Result};
-use lilia_sqlite_native::{ChangeOp, ChangesetIterator, NativeConnection};
+use lilia_sqlite_native::{ChangeOp, ChangesetIterator, NativeConnection, RowChange};
 
 use super::operators::DataflowSource;
 use super::pipeline::DataflowPipeline;
@@ -118,7 +118,7 @@ impl DataflowEngine {
         // 1. Initial snapshot bootstrap
         match &pipeline.source {
             DataflowSource::Collection(collection) => {
-                self.bootstrap_collection(&pipeline, collection, conn);
+                Self::bootstrap_collection(&pipeline, collection, conn);
             }
             DataflowSource::View(parent_view_name) => {
                 if let Some(parent_view) = self.get_view(parent_view_name) {
@@ -159,7 +159,6 @@ impl DataflowEngine {
     }
 
     fn bootstrap_collection(
-        &self,
         pipeline: &Arc<DataflowPipeline>,
         collection: &str,
         conn: &NativeConnection,
@@ -172,25 +171,22 @@ impl DataflowEngine {
 
         while let Ok(true) = stmt.step() {
             let id = stmt.column_text(0).to_string();
-            let val = match stmt.column_type(1) {
-                lilia_sqlite_native::ffi::SQLITE_BLOB => {
-                    let blob = stmt.column_blob(1);
-                    if blob.starts_with(b"LBJ\x01") {
-                        if let Ok(doc) = lilia_core::json::BinaryDoc::from_bytes(blob.to_vec()) {
-                            doc.to_json_value()
-                        } else {
-                            serde_json::Value::Null
-                        }
-                    } else if let Ok(s) = std::str::from_utf8(blob) {
-                        serde_json::from_str(s).unwrap_or(serde_json::Value::Null)
+            let val = if stmt.column_type(1) == lilia_sqlite_native::ffi::SQLITE_BLOB {
+                let blob = stmt.column_blob(1);
+                if blob.starts_with(b"LBJ\x01") {
+                    if let Ok(doc) = lilia_core::json::BinaryDoc::from_bytes(blob.to_vec()) {
+                        doc.to_json_value()
                     } else {
                         serde_json::Value::Null
                     }
+                } else if let Ok(s) = std::str::from_utf8(blob) {
+                    serde_json::from_str(s).unwrap_or(serde_json::Value::Null)
+                } else {
+                    serde_json::Value::Null
                 }
-                _ => {
-                    let text = stmt.column_text(1);
-                    serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
-                }
+            } else {
+                let text = stmt.column_text(1);
+                serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
             };
 
             let doc = DataflowDoc::new(id, val);
@@ -204,11 +200,7 @@ impl DataflowEngine {
             return;
         }
 
-        let pipelines: Vec<Arc<DataflowPipeline>> = {
-            let guard = self.pipelines.read();
-            guard.clone()
-        };
-
+        let pipelines: Vec<Arc<DataflowPipeline>> = self.pipelines.read().clone();
         for op in operations {
             match op {
                 BatchOperation::JsonPut {
@@ -218,25 +210,11 @@ impl DataflowEngine {
                     space, id, value, ..
                 } => {
                     let doc = DataflowDoc::new(id.clone(), value.clone());
-                    for p in &pipelines {
-                        if let DataflowSource::Collection(ref col) = p.source {
-                            if col == space {
-                                p.process_diff(Diff::insert(doc.clone()), Some(conn));
-                                let _ = p.view.persist_state(conn);
-                            }
-                        }
-                    }
+                    dispatch_to_collection(&pipelines, space, conn, &[Diff::insert(doc)]);
                 }
                 BatchOperation::JsonDelete { space, id, .. } => {
                     let doc = DataflowDoc::new(id.clone(), serde_json::Value::Null);
-                    for p in &pipelines {
-                        if let DataflowSource::Collection(ref col) = p.source {
-                            if col == space {
-                                p.process_diff(Diff::delete(doc.clone()), Some(conn));
-                                let _ = p.view.persist_state(conn);
-                            }
-                        }
-                    }
+                    dispatch_to_collection(&pipelines, space, conn, &[Diff::delete(doc)]);
                 }
                 BatchOperation::GraphAddEdge {
                     source,
@@ -244,17 +222,13 @@ impl DataflowEngine {
                     kind,
                     ..
                 } => {
-                    for p in &pipelines {
-                        if let Some(ref jg) = p.join_graph {
-                            jg.on_graph_edge_set(source, target, kind, conn);
-                        }
+                    for jg in pipelines.iter().filter_map(|p| p.join_graph.as_ref()) {
+                        jg.on_graph_edge_set(source, target, kind, conn);
                     }
                 }
                 BatchOperation::GraphRemoveEdge { source, kind, .. } => {
-                    for p in &pipelines {
-                        if let Some(ref jg) = p.join_graph {
-                            jg.on_graph_edge_remove(source, kind);
-                        }
+                    for jg in pipelines.iter().filter_map(|p| p.join_graph.as_ref()) {
+                        jg.on_graph_edge_remove(source, kind);
                     }
                 }
                 _ => {}
@@ -267,178 +241,111 @@ impl DataflowEngine {
         if changeset.is_empty() || !self.has_active_pipelines() {
             return;
         }
-
         let Ok(mut iter) = ChangesetIterator::new(changeset) else {
             return;
         };
 
-        let pipelines: Vec<Arc<DataflowPipeline>> = {
-            let guard = self.pipelines.read();
-            guard.clone()
-        };
-
+        let pipelines: Vec<Arc<DataflowPipeline>> = self.pipelines.read().clone();
         while let Ok(Some(change)) = iter.next_change() {
-            if change.table == "_lilia_json" {
-                match change.op {
-                    ChangeOp::Insert => {
-                        let space = change
-                            .new_values
-                            .first()
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str());
-                        let id = change
-                            .new_values
-                            .get(1)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str());
-                        let val = change.new_values.get(2).and_then(|v| v.as_ref());
-                        if let (Some(space), Some(id), Some(val)) = (space, id, val) {
-                            let doc = DataflowDoc::new(id, val.clone());
-                            for p in &pipelines {
-                                if let DataflowSource::Collection(ref col) = p.source {
-                                    if col == space {
-                                        p.process_diff(Diff::insert(doc.clone()), Some(conn));
-                                        let _ = p.view.persist_state(conn);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ChangeOp::Delete => {
-                        let space = change
-                            .old_values
-                            .first()
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str());
-                        let id = change
-                            .old_values
-                            .get(1)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str());
-                        let val = change
-                            .old_values
-                            .get(2)
-                            .and_then(|v| v.as_ref())
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null);
-                        if let (Some(space), Some(id)) = (space, id) {
-                            let doc = DataflowDoc::new(id, val);
-                            for p in &pipelines {
-                                if let DataflowSource::Collection(ref col) = p.source {
-                                    if col == space {
-                                        p.process_diff(Diff::delete(doc.clone()), Some(conn));
-                                        let _ = p.view.persist_state(conn);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ChangeOp::Update => {
-                        let space = change
-                            .new_values
-                            .first()
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str())
-                            .or_else(|| {
-                                change
-                                    .old_values
-                                    .first()
-                                    .and_then(|v| v.as_ref())
-                                    .and_then(|v| v.as_str())
-                            });
-                        let id = change
-                            .new_values
-                            .get(1)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str())
-                            .or_else(|| {
-                                change
-                                    .old_values
-                                    .get(1)
-                                    .and_then(|v| v.as_ref())
-                                    .and_then(|v| v.as_str())
-                            });
-                        let old_val = change
-                            .old_values
-                            .get(2)
-                            .and_then(|v| v.as_ref())
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null);
-                        let new_val = change
-                            .new_values
-                            .get(2)
-                            .and_then(|v| v.as_ref())
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null);
-
-                        if let (Some(space), Some(id)) = (space, id) {
-                            let old_doc = DataflowDoc::new(id, old_val);
-                            let new_doc = DataflowDoc::new(id, new_val);
-                            for p in &pipelines {
-                                if let DataflowSource::Collection(ref col) = p.source {
-                                    if col == space {
-                                        p.process_diff(Diff::delete(old_doc.clone()), Some(conn));
-                                        p.process_diff(Diff::insert(new_doc.clone()), Some(conn));
-                                        let _ = p.view.persist_state(conn);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if change.table == "_lilia_graph_edges" {
-                let source = change
-                    .new_values
-                    .get(1)
-                    .and_then(|v| v.as_ref())
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        change
-                            .old_values
-                            .get(1)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str())
-                    });
-                let target = change
-                    .new_values
-                    .get(2)
-                    .and_then(|v| v.as_ref())
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        change
-                            .old_values
-                            .get(2)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str())
-                    });
-                let kind = change
-                    .new_values
-                    .get(3)
-                    .and_then(|v| v.as_ref())
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        change
-                            .old_values
-                            .get(3)
-                            .and_then(|v| v.as_ref())
-                            .and_then(|v| v.as_str())
-                    });
-
-                if let (Some(source), Some(target), Some(kind)) = (source, target, kind) {
-                    for p in &pipelines {
-                        if let Some(ref jg) = p.join_graph {
-                            match change.op {
-                                ChangeOp::Insert | ChangeOp::Update => {
-                                    jg.on_graph_edge_set(source, target, kind, conn);
-                                }
-                                ChangeOp::Delete => {
-                                    jg.on_graph_edge_remove(source, kind);
-                                }
-                            }
-                        }
-                    }
-                }
+            match change.table.as_str() {
+                "_lilia_json" => dispatch_json_change(&pipelines, &change, conn),
+                "_lilia_graph_edges" => dispatch_edge_change(&pipelines, &change, conn),
+                _ => {}
             }
+        }
+    }
+}
+
+/// Feeds `diffs`, in order, to every pipeline reading collection `space`, then
+/// persists their views.
+fn dispatch_to_collection(
+    pipelines: &[Arc<DataflowPipeline>],
+    space: &str,
+    conn: &NativeConnection,
+    diffs: &[Diff<DataflowDoc>],
+) {
+    for p in pipelines {
+        if matches!(&p.source, DataflowSource::Collection(col) if col == space) {
+            for diff in diffs {
+                p.process_diff(diff.clone(), Some(conn));
+            }
+            p.view.persist_state(conn).ok();
+        }
+    }
+}
+
+/// Text value of column `index` in a changeset row image.
+fn change_str(values: &[Option<serde_json::Value>], index: usize) -> Option<&str> {
+    values.get(index)?.as_ref()?.as_str()
+}
+
+/// JSON value of column `index` in a changeset row image, `null` when absent.
+fn change_value(values: &[Option<serde_json::Value>], index: usize) -> serde_json::Value {
+    values
+        .get(index)
+        .and_then(Option::as_ref)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Text value of column `index`, from the new row image or else the old one.
+fn change_str_either(change: &RowChange, index: usize) -> Option<&str> {
+    change_str(&change.new_values, index).or_else(|| change_str(&change.old_values, index))
+}
+
+/// Applies one `_lilia_json` row change (`space`, `id`, `value`) to the pipelines.
+fn dispatch_json_change(
+    pipelines: &[Arc<DataflowPipeline>],
+    change: &RowChange,
+    conn: &NativeConnection,
+) {
+    match change.op {
+        ChangeOp::Insert => {
+            let row = &change.new_values;
+            if let (Some(space), Some(id), Some(Some(value))) =
+                (change_str(row, 0), change_str(row, 1), row.get(2))
+            {
+                let doc = DataflowDoc::new(id, value.clone());
+                dispatch_to_collection(pipelines, space, conn, &[Diff::insert(doc)]);
+            }
+        }
+        ChangeOp::Delete => {
+            let row = &change.old_values;
+            if let (Some(space), Some(id)) = (change_str(row, 0), change_str(row, 1)) {
+                let doc = DataflowDoc::new(id, change_value(row, 2));
+                dispatch_to_collection(pipelines, space, conn, &[Diff::delete(doc)]);
+            }
+        }
+        ChangeOp::Update => {
+            if let (Some(space), Some(id)) =
+                (change_str_either(change, 0), change_str_either(change, 1))
+            {
+                let old_doc = DataflowDoc::new(id, change_value(&change.old_values, 2));
+                let new_doc = DataflowDoc::new(id, change_value(&change.new_values, 2));
+                let diffs = [Diff::delete(old_doc), Diff::insert(new_doc)];
+                dispatch_to_collection(pipelines, space, conn, &diffs);
+            }
+        }
+    }
+}
+
+/// Applies one `_lilia_graph_edges` row change (`source`, `target`, `kind`) to the join graphs.
+fn dispatch_edge_change(
+    pipelines: &[Arc<DataflowPipeline>],
+    change: &RowChange,
+    conn: &NativeConnection,
+) {
+    let (Some(source), Some(target), Some(kind)) = (
+        change_str_either(change, 1),
+        change_str_either(change, 2),
+        change_str_either(change, 3),
+    ) else {
+        return;
+    };
+    for jg in pipelines.iter().filter_map(|p| p.join_graph.as_ref()) {
+        match change.op {
+            ChangeOp::Insert | ChangeOp::Update => jg.on_graph_edge_set(source, target, kind, conn),
+            ChangeOp::Delete => jg.on_graph_edge_remove(source, kind),
         }
     }
 }

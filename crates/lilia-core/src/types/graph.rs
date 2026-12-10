@@ -7,16 +7,33 @@ pub(crate) const fn default_edge_weight() -> f64 {
     1.0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
+    /// Also accepts `"outgoing"`, the spelling used by the Node SDK and the HTTP API.
+    #[serde(alias = "outgoing")]
     Outbound,
+    /// Also accepts `"incoming"`, the spelling used by the Node SDK and the HTTP API.
+    #[serde(alias = "incoming")]
     Inbound,
     Both,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct GraphNode {
     pub graph: String,
@@ -30,7 +47,9 @@ pub struct GraphNode {
     pub doc_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct GraphEdge {
     pub graph: String,
@@ -41,7 +60,9 @@ pub struct GraphEdge {
     pub weight: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct PathEdge {
     pub source: String,
@@ -51,7 +72,9 @@ pub struct PathEdge {
     pub weight: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct WeightedPath {
     pub nodes: Vec<String>,
@@ -59,14 +82,27 @@ pub struct WeightedPath {
     pub edges: Vec<PathEdge>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct NodeScore {
     pub node: String,
     pub score: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub enum CentralityType {
@@ -75,7 +111,18 @@ pub enum CentralityType {
     Degree,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug, PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentType {
@@ -84,7 +131,16 @@ pub enum ComponentType {
 }
 
 /// Tabular output returned by embedded Cypher queries.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct CypherResult {
     pub columns: Vec<String>,
@@ -129,7 +185,16 @@ const fn default_pagerank_direction() -> Direction {
 }
 
 /// Configuration for weighted / personalized `PageRank` graph computation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 #[rkyv(crate = rkyv, derive(Debug))]
 pub struct PageRankConfig {
     #[serde(default = "default_pagerank_damping")]
@@ -154,5 +219,29 @@ impl Default for PageRankConfig {
             direction: Direction::Outbound,
             edge_kind: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Direction;
+
+    #[test]
+    fn direction_accepts_sdk_spellings_and_serializes_canonically() {
+        for (input, expected) in [
+            ("\"outbound\"", Direction::Outbound),
+            ("\"outgoing\"", Direction::Outbound),
+            ("\"inbound\"", Direction::Inbound),
+            ("\"incoming\"", Direction::Inbound),
+            ("\"both\"", Direction::Both),
+        ] {
+            let direction: Direction = serde_json::from_str(input).unwrap();
+            assert_eq!(direction, expected);
+        }
+        assert_eq!(
+            serde_json::to_string(&Direction::Outbound).unwrap(),
+            "\"outbound\""
+        );
+        assert!(serde_json::from_str::<Direction>("\"sideways\"").is_err());
     }
 }

@@ -9,7 +9,7 @@ use super::keys::{mod_inverse_biguint, random_biguint_range, PaillierPublicKey};
 use crate::{ErrorCode, LiliaError, Result};
 
 /// Multiplies two ciphertexts modulo $n^2$, corresponding to the addition of plaintexts:
-/// $$E(m_1) \times E(m_2) \equiv E(m_1 + m_2) \pmod{n^2}$$
+/// $$`E(m_1)` \times `E(m_2)` \equiv `E(m_1` + `m_2`) \pmod{n^2}$$
 ///
 /// # Errors
 /// Returns `InvalidInput` if the two ciphertexts have incompatible decimal scales.
@@ -39,11 +39,11 @@ pub fn add_raw(n_squared: &BigUint, c1: &BigUint, c2: &BigUint) -> BigUint {
     (c1 * c2) % n_squared
 }
 
-/// Subtracts $c_2$ from $c_1$ homomorphically:
-/// $$E(m_1) \times E(m_2)^{-1} \equiv E(m_1 - m_2) \pmod{n^2}$$
+/// Subtracts $`c_2`$ from $`c_1`$ homomorphically:
+/// $$`E(m_1)` \times E(m_2)^{-1} \equiv `E(m_1` - `m_2`) \pmod{n^2}$$
 ///
 /// # Errors
-/// Returns `InvalidInput` if scale mismatch or if $c_2$ is not invertible.
+/// Returns `InvalidInput` if scale mismatch or if $`c_2`$ is not invertible.
 pub fn sub(
     pk: &PaillierPublicKey,
     c1: &PaillierCiphertext,
@@ -84,7 +84,7 @@ pub fn mul_scalar(
         return Ok(zero(pk, c.scale));
     }
     if scalar > 0 {
-        let exp = BigUint::from(scalar as u64);
+        let exp = BigUint::from(scalar.unsigned_abs());
         let res = c.c.modpow(&exp, &pk.n_squared);
         Ok(PaillierCiphertext::new(res, c.scale))
     } else {

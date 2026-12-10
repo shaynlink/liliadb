@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use lilia_core::aggregation::{Aggregate, FilterExpr, Sort};
 use lilia_core::Result;
 use serde_json::Value;
@@ -160,7 +158,7 @@ impl<'a> AggregationPipeline<'a> {
                 doc_stream,
                 self.group_by_field.as_deref(),
                 &self.aggregates,
-                Some(Arc::clone(self.db.key_registry())),
+                Some(self.db.key_registry()),
             )?;
 
             // Sort and Top-K optimization

@@ -400,7 +400,7 @@ fn test_h3_sql_scalar_functions() {
         .sql()
         .query("SELECT lilia_h3_lat_lng_to_cell(48.8584, 2.2945, 9) AS cell;")
         .unwrap();
-    let cell_val = res.rows[0][0].as_i64().unwrap() as u64;
+    let cell_val = res.rows[0][0].as_i64().unwrap().cast_unsigned();
     assert!(h3::is_valid(cell_val));
     assert_eq!(h3::resolution(cell_val).unwrap(), 9);
 
@@ -426,7 +426,7 @@ fn test_h3_sql_scalar_functions() {
         )
         .unwrap();
     let s = str_res.rows[0][0].as_str().unwrap();
-    let rt = str_res.rows[0][1].as_i64().unwrap() as u64;
+    let rt = str_res.rows[0][1].as_i64().unwrap().cast_unsigned();
     assert_eq!(rt, cell_val);
     assert_eq!(s, h3::cell_to_string(cell_val));
 
@@ -439,7 +439,7 @@ fn test_h3_sql_scalar_functions() {
         )
         .unwrap();
     assert_eq!(parent_res.rows[0][0], 9);
-    let parent_val = parent_res.rows[0][1].as_i64().unwrap() as u64;
+    let parent_val = parent_res.rows[0][1].as_i64().unwrap().cast_unsigned();
     assert_eq!(h3::resolution(parent_val).unwrap(), 7);
 
     // 5. lilia_h3_distance

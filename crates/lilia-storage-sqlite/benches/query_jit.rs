@@ -3,16 +3,17 @@ use lilia_core::json::{eval_filter_predicate, parse_expr, BinaryDoc, JitCompiler
 use serde_json::json;
 use std::hint::black_box;
 
+const DOC_COUNT: usize = 200_000;
+
 fn bench_query_evaluation(c: &mut Criterion) {
     let mut group = c.benchmark_group("query_predicate_200k");
-    const DOC_COUNT: usize = 200_000;
     group.throughput(Throughput::Elements(DOC_COUNT as u64));
 
     // Synthesize 200,000 documents
     let statuses = ["paid", "pending", "refunded", "cancelled"];
     let docs: Vec<BinaryDoc> = (0..DOC_COUNT)
         .map(|i| {
-            let price = (i % 100) as f64 * 1.5;
+            let price = lilia_core::numeric::approx_f64_usize(i % 100) * 1.5;
             let status = statuses[i % statuses.len()];
             BinaryDoc::from_json_value(&json!({
                 "id": i,
@@ -30,8 +31,8 @@ fn bench_query_evaluation(c: &mut Criterion) {
     let expr_str = "($.price * 1.2 > 50.0) AND ($.status == 'paid')";
     let expr = parse_expr(expr_str).unwrap();
 
-    let compiler = JitCompiler::new().expect("JIT compiler");
-    let compiled = compiler.compile(&expr).expect("compile expression");
+    let jit = JitCompiler::new().expect("JIT compiler");
+    let compiled = jit.compile(&expr).expect("compile expression");
 
     // 1. Interpreted AST Baseline
     group.bench_function(BenchmarkId::new("mode", "interpreted_ast"), |b| {

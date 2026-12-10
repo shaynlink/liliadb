@@ -17,6 +17,9 @@ pub use self::options::{CsvOptions, ParquetOptions};
 pub use self::parquet::{ParquetFactory, ParquetTableProvider};
 
 /// Register polyglot VFS module factories (`read_parquet`, `read_csv`) on a native connection.
+///
+/// # Errors
+/// Returns the SQLite error if a virtual table module cannot be registered.
 pub fn register_polyglot_factories(conn: &NativeConnection) -> Result<()> {
     conn.register_vtab_factory("read_parquet", Arc::new(ParquetFactory))?;
     conn.register_vtab_factory("read_csv", Arc::new(CsvFactory))?;
@@ -27,6 +30,10 @@ pub fn register_polyglot_factories(conn: &NativeConnection) -> Result<()> {
 ///
 /// Discovers invocations, opens the files with zero-copy mmap, registers ephemeral virtual table modules
 /// on the active connection, and rewrites the SQL to reference the registered virtual tables.
+///
+/// # Errors
+/// Returns an error if a referenced file cannot be opened or parsed, or its
+/// virtual table cannot be registered.
 pub fn preprocess_polyglot_sql(conn: &NativeConnection, sql: &str) -> Result<String> {
     let mut rewritten = sql.to_string();
 

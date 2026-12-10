@@ -14,7 +14,7 @@ use crate::participant::{ParticipantSlot, ParticipantTable};
 use crate::reader::ShmReader;
 use crate::segment::{ShmBackend, ShmSegment};
 use crate::slot::{ShmDataKind, ShmSlot, ShmZeroCopyEntry};
-use crate::slot_map::LockFreeSlotMap;
+use crate::slot_map::{LockFreeSlotMap, SlotRecord};
 
 /// Options for configuring the shared memory sub-engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,11 +62,13 @@ impl ShmOptions {
         }
     }
 
+    #[must_use]
     pub fn with_size_bytes(mut self, size_bytes: usize) -> Self {
         self.size_bytes = size_bytes;
         self
     }
 
+    #[must_use]
     pub fn with_slot_capacity(mut self, slot_capacity: u32) -> Self {
         self.slot_capacity = slot_capacity.next_power_of_two();
         self
@@ -95,7 +97,7 @@ pub struct ShmZeroCopyJson<'a> {
     pub expires_at_ms: Option<i64>,
 }
 
-/// Primary coordinator for the LiliaDB Shared Memory Sub-Engine.
+/// Primary coordinator for the `LiliaDB` Shared Memory Sub-Engine.
 pub struct ShmEngine {
     write_lock: Mutex<()>,
     header: &'static ShmHeader,
@@ -232,12 +234,14 @@ impl ShmEngine {
         slot_map.insert(
             space,
             key,
-            k_off,
-            v_off,
-            value.len() as u32,
-            version,
-            expires_at_ms,
-            ShmDataKind::Raw,
+            SlotRecord {
+                key_offset: k_off,
+                val_offset: v_off,
+                val_len: value.len() as u32,
+                version,
+                expires_at_ms,
+                kind: ShmDataKind::Raw,
+            },
             global_epoch,
             now,
         )?;
@@ -271,12 +275,14 @@ impl ShmEngine {
         slot_map.insert(
             space,
             key,
-            k_off,
-            v_off,
-            binary_bytes.len() as u32,
-            version,
-            expires_at_ms,
-            ShmDataKind::JsonBinary,
+            SlotRecord {
+                key_offset: k_off,
+                val_offset: v_off,
+                val_len: binary_bytes.len() as u32,
+                version,
+                expires_at_ms,
+                kind: ShmDataKind::JsonBinary,
+            },
             global_epoch,
             now,
         )?;
@@ -408,7 +414,7 @@ impl ShmEngine {
 
     /// Read a snapshot page zero-copy.
     #[inline]
-    pub fn read_page<'a>(&'a self, page_id: u32) -> Option<ShmPageRef<'a>> {
+    pub fn read_page(&self, page_id: u32) -> Option<ShmPageRef<'_>> {
         self.page_pool().read_page(page_id)
     }
 

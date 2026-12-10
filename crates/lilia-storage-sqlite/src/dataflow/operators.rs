@@ -63,9 +63,9 @@ pub struct JoinGraphSpec {
 #[derive(Debug, Clone)]
 pub struct JoinGraphStage {
     pub spec: JoinGraphSpec,
-    /// Fast in-memory cache mapping foreign_key -> (target_id, target_metadata)
+    /// Fast in-memory cache mapping `foreign_key` -> (`target_id`, `target_metadata`)
     cache: Arc<RwLock<HashMap<String, (String, Value)>>>,
-    /// Reverse mapping: target_node_id -> set of foreign_keys
+    /// Reverse mapping: `target_node_id` -> set of `foreign_keys`
     reverse_edges: Arc<RwLock<HashMap<String, Vec<String>>>>,
 }
 
@@ -80,6 +80,7 @@ impl JoinGraphStage {
     }
 
     /// Joins a document with the target graph node.
+    #[must_use]
     pub fn process(
         &self,
         mut diff: Diff<DataflowDoc>,
@@ -133,7 +134,7 @@ impl JoinGraphStage {
         conn: &NativeConnection,
     ) {
         if kind == self.spec.edge_kind {
-            if let Some((_, meta)) = self.lookup_node_metadata(target, conn) {
+            if let Some((_, meta)) = Self::lookup_node_metadata(target, conn) {
                 let mut guard = self.cache.write();
                 guard.insert(source.to_string(), (target.to_string(), meta));
                 let mut rev_guard = self.reverse_edges.write();
@@ -173,14 +174,10 @@ impl JoinGraphStage {
             return None;
         };
 
-        self.lookup_node_metadata(&target_id, conn)
+        Self::lookup_node_metadata(&target_id, conn)
     }
 
-    fn lookup_node_metadata(
-        &self,
-        node_id: &str,
-        conn: &NativeConnection,
-    ) -> Option<(String, Value)> {
+    fn lookup_node_metadata(node_id: &str, conn: &NativeConnection) -> Option<(String, Value)> {
         let node_query = "SELECT metadata FROM _lilia_graph_nodes WHERE id = ?1 LIMIT 1;";
         if let Ok(mut stmt) = conn.prepare(node_query) {
             let _ = stmt.bind_text_static(1, node_id);
@@ -254,7 +251,8 @@ impl AggregateStage {
     }
 
     /// Processes a differential record in O(1) constant time.
-    /// Returns: (group_key, old_aggregated_value, new_aggregated_value, weight)
+    /// Returns: (`group_key`, `old_aggregated_value`, `new_aggregated_value`, weight)
+    #[must_use]
     pub fn process(
         &self,
         diff: &Diff<DataflowDoc>,

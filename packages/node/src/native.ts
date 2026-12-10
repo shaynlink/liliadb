@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
-import { existsSync, copyFileSync, statSync } from "node:fs";
-import { encode, decode } from "@msgpack/msgpack";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type {
   ShardArchiveResult,
   ShardInfo,
@@ -61,9 +62,10 @@ import type {
   WeightedPath,
 } from "./types.js";
 import { LiliaError } from "./types.js";
-import { jsonNumbers, readVersion } from "./version.js";
+import { getUuid, jsonNumbers, readVersion } from "./version.js";
 import {
   batchOpToWire,
+  withoutUndefined,
   inferVectorDim,
   mapCheckpointStats,
   mapConflictRecord,
@@ -166,10 +168,8 @@ interface NativeDatabaseHandle {
   jsonGetHlc(space: string, id: string): Promise<string | null>;
   jsonGetHlcSync(space: string, id: string): string | null;
 
-  batch(operations: string): Promise<string>;
-  batchSync(operations: string): string;
-  batchMsgpack(payload: Uint8Array): Promise<Buffer>;
-  batchMsgpackSync(payload: Uint8Array): Buffer;
+  batch(operations: readonly Record<string, unknown>[]): Promise<unknown[]>;
+  batchSync(operations: readonly Record<string, unknown>[]): unknown[];
   sqlQuery(sql: string, paramsJson?: string): Promise<string>;
   sqlQuerySync(sql: string, paramsJson?: string): string;
 
@@ -363,7 +363,15 @@ interface NativeDatabaseHandle {
   close(timeoutMs?: number): Promise<void>;
 }
 
-interface NativeModule {
+/** Converts daemon IPC requests and responses to and from length-prefixed rkyv frames. */
+export interface DaemonCodec {
+  /** Encodes a request object into a complete frame, length prefix included. */
+  encodeDaemonRequest(request: Record<string, unknown>): Buffer;
+  /** Decodes one frame payload, without its length prefix, into a response object. */
+  decodeDaemonResponse(payload: Uint8Array): unknown;
+}
+
+interface NativeModule extends DaemonCodec {
   NativeDatabase: { open(options: Record<string, unknown>): Promise<NativeDatabaseHandle> };
   tsDownsamplePoints?(pointsJson: string, targetBucketMs: number, aggregation?: string): string;
   geoHaversineDistance?(lat1: number, lon1: number, lat2: number, lon2: number): number;
@@ -372,7 +380,24 @@ interface NativeModule {
 }
 
 const require = createRequire(import.meta.url);
-const MSGPACK_ENCODE_OPTS = { useBigInt64: true, ignoreUndefined: true } as const;
+
+/**
+ * The daemon speaks rkyv frames, whose layout only the Rust protocol crate can
+ * produce, so daemon clients encode and decode through the native addon.
+ */
+export function loadDaemonCodec(): DaemonCodec {
+  try {
+    return loadNative();
+  } catch (error) {
+    throw new LiliaError({
+      code: "UNSUPPORTED",
+      message: "daemon mode needs the LiliaDB native addon to encode rkyv IPC frames",
+      retryable: false,
+      request_id: getUuid(),
+      cause: error,
+    });
+  }
+}
 
 export function tryLoadNative(): NativeModule | undefined {
   try {
@@ -637,16 +662,12 @@ export class EmbeddedClient {
 
   // Batch & SQL
   async batch(operations: readonly BatchOperation[], signal?: AbortSignal): Promise<MutationResult[]> {
-    const wire = operations.map((op) => batchOpToWire(op, "msgpack-native"));
-    const payload = encode(wire, MSGPACK_ENCODE_OPTS);
-    const resBuffer = await nativeCall(this.native.batchMsgpack(payload), signal);
-    return mapMutationResults(decode(resBuffer, { useBigInt64: true }) as unknown[]);
+    const wire = withoutUndefined(operations.map(batchOpToWire));
+    return mapMutationResults(await nativeCall(this.native.batch(wire), signal));
   }
   batchSync(operations: readonly BatchOperation[]): MutationResult[] {
-    const wire = operations.map((op) => batchOpToWire(op, "msgpack-native"));
-    const payload = encode(wire, MSGPACK_ENCODE_OPTS);
-    const resBuffer = nativeSyncCall(() => this.native.batchMsgpackSync(payload));
-    return mapMutationResults(decode(resBuffer, { useBigInt64: true }) as unknown[]);
+    const wire = withoutUndefined(operations.map(batchOpToWire));
+    return mapMutationResults(nativeSyncCall(() => this.native.batchSync(wire)));
   }
   async sqlQuery<T = Record<string, unknown>>(sql: string, params: unknown[] = [], signal?: AbortSignal): Promise<SqlQueryResult<T>> {
     const raw = await nativeCall(this.native.sqlQuery(sql, JSON.stringify(params)), signal);
@@ -1662,20 +1683,7 @@ function loadNative(): NativeModule {
     }
   }
   if (explicit) {
-    if (!explicit.endsWith(".node")) {
-      const nodePath = `${explicit}.node`;
-      try {
-        const srcStat = statSync(explicit);
-        const destStat = existsSync(nodePath) ? statSync(nodePath) : null;
-        if (!destStat || srcStat.mtimeMs > destStat.mtimeMs) {
-          copyFileSync(explicit, nodePath);
-        }
-      } catch {}
-      if (existsSync(nodePath)) {
-        explicit = nodePath;
-      }
-    }
-    return require(explicit) as NativeModule;
+    return require(explicit.endsWith(".node") ? explicit : stageNativeLibrary(explicit)) as NativeModule;
   }
   const platform = nativePackagePlatform();
   try {
@@ -1683,6 +1691,43 @@ function loadNative(): NativeModule {
   } catch (error) {
     throw new Error(`No LiliaDB native build for ${platform}; set LILIA_NATIVE_PATH`, { cause: error });
   }
+}
+
+/**
+ * Node only loads addons named `*.node`, so a raw cargo library is staged next to
+ * itself under that extension. Each build gets its own staged file, named after the
+ * library's mtime and size, and is written to a unique temporary file then renamed:
+ *
+ * - concurrent processes never load a partially copied file;
+ * - an addon that is already loaded is never rewritten in place, which macOS
+ *   answers with SIGKILL (its code signature is cached per file) and Windows
+ *   refuses (the loaded DLL is locked).
+ */
+function stageNativeLibrary(library: string): string {
+  const { mtimeMs, size } = statSync(library);
+  const prefix = `${basename(library)}.`;
+  const staged = `${library}.${Math.trunc(mtimeMs)}-${size}.node`;
+  if (!existsSync(staged)) {
+    const temporary = `${staged}.${process.pid}-${randomUUID()}.tmp`;
+    try {
+      copyFileSync(library, temporary);
+      renameSync(temporary, staged);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+  const directory = dirname(library);
+  for (const entry of readdirSync(directory)) {
+    if (entry.startsWith(prefix) && entry.endsWith(".node") && join(directory, entry) !== staged) {
+      try {
+        rmSync(join(directory, entry), { force: true });
+      } catch {
+        // Older builds may still be loaded by another process (and locked on Windows);
+        // they are retried on the next load.
+      }
+    }
+  }
+  return staged;
 }
 
 function nativePackagePlatform(): string {

@@ -86,11 +86,22 @@ pub fn parse_iso_to_ms(s: &str) -> Result<i64> {
         None => (trimmed, None),
     };
 
+    let days = parse_civil_days(date_part, trimmed)?;
+    let mut ms: i64 = days * 86_400_000;
+    if let Some(time_str) = time_part {
+        ms += parse_time_of_day_utc_ms(time_str)?;
+    }
+    Ok(ms)
+}
+
+/// Parses `YYYY-MM-DD` into days since the UNIX epoch. `input` is the whole
+/// timestamp, quoted in error messages.
+fn parse_civil_days(date_part: &str, input: &str) -> Result<i64> {
     let date_segs: Vec<&str> = date_part.split('-').collect();
     if date_segs.len() != 3 {
         return Err(LiliaError::new(
             ErrorCode::InvalidInput,
-            format!("invalid date format (expected YYYY-MM-DD): {trimmed}"),
+            format!("invalid date format (expected YYYY-MM-DD): {input}"),
             false,
         ));
     }
@@ -125,73 +136,67 @@ pub fn parse_iso_to_ms(s: &str) -> Result<i64> {
         ));
     }
 
-    let days = days_from_civil(year, month, day);
-    let mut ms: i64 = days * 86_400_000;
+    Ok(days_from_civil(year, month, day))
+}
 
-    if let Some(mut time_str) = time_part {
-        let mut tz_offset_ms: i64 = 0;
-        if time_str.ends_with('Z') || time_str.ends_with('z') {
-            time_str = &time_str[..time_str.len() - 1];
-        } else if let Some(plus_idx) = time_str.rfind('+') {
-            let offset_part = &time_str[plus_idx + 1..];
-            tz_offset_ms = parse_tz_offset(offset_part)?;
-            time_str = &time_str[..plus_idx];
-        } else if let Some(minus_idx) = time_str.rfind('-') {
-            let offset_part = &time_str[minus_idx + 1..];
-            tz_offset_ms = -parse_tz_offset(offset_part)?;
-            time_str = &time_str[..minus_idx];
-        }
-
-        let time_segs: Vec<&str> = time_str.split(':').collect();
-        if time_segs.len() < 2 {
-            return Err(LiliaError::new(
-                ErrorCode::InvalidInput,
-                format!("invalid time format: {time_str}"),
-                false,
-            ));
-        }
-
-        let hour: i64 = time_segs[0].parse().map_err(|_| {
-            LiliaError::new(
-                ErrorCode::InvalidInput,
-                format!("invalid hour: {}", time_segs[0]),
-                false,
-            )
-        })?;
-        let min: i64 = time_segs[1].parse().map_err(|_| {
-            LiliaError::new(
-                ErrorCode::InvalidInput,
-                format!("invalid minute: {}", time_segs[1]),
-                false,
-            )
-        })?;
-
-        let mut sec: i64 = 0;
-        let mut millis: i64 = 0;
-
-        if time_segs.len() >= 3 {
-            let sec_str = time_segs[2];
-            if let Some((s_part, ms_part)) = sec_str.split_once('.') {
-                sec = s_part.parse().unwrap_or(0);
-                let mut ms_num: i64 = ms_part.parse().unwrap_or(0);
-                if ms_part.len() == 1 {
-                    ms_num *= 100;
-                } else if ms_part.len() == 2 {
-                    ms_num *= 10;
-                } else if ms_part.len() > 3 {
-                    ms_num /= 10_i64.pow((ms_part.len() - 3) as u32);
-                }
-                millis = ms_num;
-            } else {
-                sec = sec_str.parse().unwrap_or(0);
-            }
-        }
-
-        let daytime_ms = hour * 3_600_000 + min * 60_000 + sec * 1_000 + millis;
-        ms += daytime_ms - tz_offset_ms;
+/// Parses `HH:MM[:SS[.fff]]` with an optional `Z` or `±HH:MM` suffix into
+/// milliseconds since midnight UTC.
+fn parse_time_of_day_utc_ms(time: &str) -> Result<i64> {
+    let mut time_str = time;
+    let mut tz_offset_ms: i64 = 0;
+    if time_str.ends_with('Z') || time_str.ends_with('z') {
+        time_str = &time_str[..time_str.len() - 1];
+    } else if let Some(plus_idx) = time_str.rfind('+') {
+        let offset_part = &time_str[plus_idx + 1..];
+        tz_offset_ms = parse_tz_offset(offset_part)?;
+        time_str = &time_str[..plus_idx];
+    } else if let Some(minus_idx) = time_str.rfind('-') {
+        let offset_part = &time_str[minus_idx + 1..];
+        tz_offset_ms = -parse_tz_offset(offset_part)?;
+        time_str = &time_str[..minus_idx];
     }
 
-    Ok(ms)
+    let time_segs: Vec<&str> = time_str.split(':').collect();
+    if time_segs.len() < 2 {
+        return Err(LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("invalid time format: {time_str}"),
+            false,
+        ));
+    }
+
+    let hour: i64 = time_segs[0].parse().map_err(|_| {
+        LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("invalid hour: {}", time_segs[0]),
+            false,
+        )
+    })?;
+    let min: i64 = time_segs[1].parse().map_err(|_| {
+        LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("invalid minute: {}", time_segs[1]),
+            false,
+        )
+    })?;
+
+    let (sec, millis) = match time_segs.get(2) {
+        Some(sec_str) => match sec_str.split_once('.') {
+            Some((whole, fraction)) => (whole.parse().unwrap_or(0), parse_fraction_ms(fraction)),
+            None => (sec_str.parse().unwrap_or(0), 0),
+        },
+        None => (0, 0),
+    };
+
+    let daytime_ms = hour * 3_600_000 + min * 60_000 + sec * 1_000 + millis;
+    Ok(daytime_ms - tz_offset_ms)
+}
+
+/// Converts a fractional-seconds string to milliseconds, keeping at most three
+/// digits: `"5"` is 500 ms, `"05"` is 50 ms, `"0567"` is 56 ms.
+fn parse_fraction_ms(fraction: &str) -> i64 {
+    let digits: String = fraction.chars().take(3).collect();
+    format!("{digits:0<3}").parse().unwrap_or(0)
 }
 
 fn parse_tz_offset(s: &str) -> Result<i64> {

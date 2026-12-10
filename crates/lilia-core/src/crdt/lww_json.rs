@@ -7,8 +7,14 @@ use super::{CvRdt, LwwClock};
 
 /// Represents an individual field within an LWW JSON document.
 #[derive(
-    Debug, Clone, PartialEq, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct LwwField {
@@ -27,8 +33,15 @@ pub struct LwwField {
 /// overwrites of unrelated changes), `LwwJsonDocument` tracks logical clocks per field/path.
 /// Concurrent offline edits to distinct fields merge seamlessly without data loss.
 #[derive(
-    Debug, Clone, PartialEq, Default, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Default,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct LwwJsonDocument {

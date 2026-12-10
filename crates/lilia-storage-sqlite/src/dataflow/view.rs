@@ -192,7 +192,8 @@ impl std::fmt::Debug for DataflowView {
         f.debug_struct("DataflowView")
             .field("name", &self.name)
             .field("source_name", &self.source_name)
+            .field("query_definition", &self.query_definition)
             .field("entries_count", &self.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }

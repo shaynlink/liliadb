@@ -14,6 +14,7 @@ pub enum ShmDataKind {
 }
 
 impl ShmDataKind {
+    #[must_use]
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::JsonBinary,
@@ -100,16 +101,17 @@ pub struct ShmZeroCopyEntry<'a> {
 
 /// Fast, deterministic 64-bit mixer for (space, key) tuple without heap allocations.
 #[inline]
+#[must_use]
 pub fn shm_hash(space: &str, key: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in space.as_bytes() {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h ^= 0xff;
     h = h.wrapping_mul(0x0100_0000_01b3);
     for &b in key {
-        h ^= b as u64;
+        h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h ^= h >> 33;
@@ -123,10 +125,11 @@ pub fn shm_hash(space: &str, key: &[u8]) -> u64 {
 }
 
 #[inline]
+#[must_use]
 pub fn space_hash_16(space: &str) -> u16 {
     let mut h: u16 = 0x811c;
     for &b in space.as_bytes() {
-        h ^= b as u16;
+        h ^= u16::from(b);
         h = h.wrapping_mul(0x0103);
     }
     h

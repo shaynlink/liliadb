@@ -13,7 +13,7 @@ fn test_ffi_sync_api_lifecycle_and_multimodel() {
 
     // 1. Open with Mobile profile and 32-byte encryption key
     let key = vec![0x42u8; 32];
-    let db = LiliaDatabase::open(db_path, FfiResourceProfile::Mobile, Some(key)).unwrap();
+    let db = LiliaDatabase::open(&db_path, FfiResourceProfile::Mobile, Some(key)).unwrap();
 
     // 2. Mobile lifecycle: prepare for background
     assert!(db.prepare_for_background().is_ok());
@@ -29,15 +29,12 @@ fn test_ffi_sync_api_lifecycle_and_multimodel() {
         .unwrap();
     assert!(v1 > 0);
 
-    let get_res = db
-        .kv_get_sync("users".into(), b"alice".to_vec())
-        .unwrap()
-        .unwrap();
+    let get_res = db.kv_get_sync("users", b"alice").unwrap().unwrap();
     assert_eq!(get_res.namespace, "users");
     assert_eq!(get_res.key, b"alice");
     assert_eq!(get_res.value, b"Alice Data");
 
-    let scan_res = db.kv_scan_sync("users".into(), None, 10).unwrap();
+    let scan_res = db.kv_scan_sync("users", None, 10).unwrap();
     assert_eq!(scan_res.len(), 1);
 
     // 4. JSON Sync operations
@@ -45,64 +42,49 @@ fn test_ffi_sync_api_lifecycle_and_multimodel() {
         .json_put_sync(
             "docs".into(),
             "doc1".into(),
-            r#"{"title":"Hello Mobile","priority":1}"#.into(),
+            r#"{"title":"Hello Mobile","priority":1}"#,
         )
         .unwrap();
     assert!(j_ver > 0);
 
-    let j_entry = db
-        .json_get_sync("docs".into(), "doc1".into())
-        .unwrap()
-        .unwrap();
+    let j_entry = db.json_get_sync("docs", "doc1").unwrap().unwrap();
     assert_eq!(j_entry.id, "doc1");
     assert!(j_entry.value_json.contains("Hello Mobile"));
 
     // 5. Graph Sync operations
-    db.graph_set_node_sync(
-        "social".into(),
-        "u1".into(),
-        "user".into(),
-        r#"{"name":"User 1"}"#.into(),
-    )
-    .unwrap();
-    db.graph_set_node_sync(
-        "social".into(),
-        "u2".into(),
-        "user".into(),
-        r#"{"name":"User 2"}"#.into(),
-    )
-    .unwrap();
-    db.graph_add_edge_sync("social".into(), "u1".into(), "u2".into(), "follows".into())
+    db.graph_set_node_sync("social", "u1", "user", r#"{"name":"User 1"}"#)
+        .unwrap();
+    db.graph_set_node_sync("social", "u2", "user", r#"{"name":"User 2"}"#)
+        .unwrap();
+    db.graph_add_edge_sync("social", "u1", "u2", "follows")
         .unwrap();
 
     let neighbors = db
-        .graph_neighbors_sync("social".into(), "u1".into(), FfiDirection::Outgoing, None)
+        .graph_neighbors_sync("social", "u1", FfiDirection::Outgoing, None)
         .unwrap();
     assert_eq!(neighbors, vec!["u2"]);
 
     let reachable = db
-        .graph_reachability_sync("social".into(), vec!["u1".into()], FfiDirection::Outgoing)
+        .graph_reachability_sync("social", &["u1".to_string()], FfiDirection::Outgoing)
         .unwrap();
     assert!(reachable.contains(&"u1".into()));
     assert!(reachable.contains(&"u2".into()));
 
     // 6. FTS5 Sync operations
     db.fts_index_sync(
-        "articles".into(),
-        "art1".into(),
-        "Rust SQLite on Apple Watch and Android TV".into(),
+        "articles",
+        "art1",
+        "Rust SQLite on Apple Watch and Android TV",
     )
     .unwrap();
-    let hits = db
-        .fts_search_sync("articles".into(), "Apple Watch".into(), 5)
-        .unwrap();
+    let hits = db.fts_search_sync("articles", "Apple Watch", 5).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].doc_id, "art1");
 
     // 7. SQL Sync operations
     let sql_res = db
         .sql_query_sync(
-            "SELECT space, id FROM lilia_json WHERE space = 'docs'".into(),
+            "SELECT space, id FROM lilia_json WHERE space = 'docs'",
             None,
         )
         .unwrap();
@@ -127,9 +109,9 @@ async fn test_ffi_async_api_and_constrained_profile() {
 
     // Open with Constrained profile (for watchOS / Wear OS) with passphrase
     let db = LiliaDatabase::open_with_passphrase(
-        db_path,
+        &db_path,
         FfiResourceProfile::Constrained,
-        "watch-secure-passphrase".into(),
+        "watch-secure-passphrase",
     )
     .unwrap();
 
@@ -211,7 +193,7 @@ async fn test_ffi_async_api_and_constrained_profile() {
     // Standalone compression functions
     let comp_bytes = lilia_ffi::ts_compress_points(queried_ts).unwrap();
     assert_ne!(comp_bytes, [] as [u8; 0]);
-    let decomp_pts = lilia_ffi::ts_decompress_points(comp_bytes).unwrap();
+    let decomp_pts = lilia_ffi::ts_decompress_points(&comp_bytes).unwrap();
     assert_eq!(decomp_pts.len(), 3);
 
     // FFI Lifecycle Policy & Adaptive Query
@@ -327,9 +309,9 @@ fn test_ffi_c_abi_shm_reader() {
             space_c.as_ptr(),
             key.as_ptr(),
             key.len(),
-            &mut val_ptr,
-            &mut val_len,
-            &mut version,
+            &raw mut val_ptr,
+            &raw mut val_len,
+            &raw mut version,
         );
         assert_eq!(res, 0);
         assert!(!val_ptr.is_null());

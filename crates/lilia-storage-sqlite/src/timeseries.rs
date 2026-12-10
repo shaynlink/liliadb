@@ -426,8 +426,8 @@ impl Database {
     /// Executes downsampling and retention pruning across all active series matching
     /// registered lifecycle policies, using current wall-clock time.
     pub fn ts_apply_retention(&self) -> Result<TimeSeriesRetentionStats> {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now_ms = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
         self.ts_apply_retention_at(now_ms)

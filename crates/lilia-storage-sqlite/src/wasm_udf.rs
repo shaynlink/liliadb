@@ -4,6 +4,8 @@ use std::sync::{Arc, RwLock};
 use lilia_core::{ErrorCode, LiliaError, Result};
 use lilia_sqlite_native::{NativeConnection, NativeContext, NativeValue};
 
+use crate::storage::{sql_count, sql_int, sql_u64, sql_u64_value};
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WasmUdfConfig {
     pub memory_limit_bytes: usize,
@@ -80,7 +82,7 @@ impl std::fmt::Debug for RegisteredUdf {
             .field("config", &self.config)
             .field("bytecode_len", &self.bytecode.len())
             .field("created_at", &self.created_at)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,14 +105,24 @@ pub struct WasmUdfRegistry {
 impl std::fmt::Debug for WasmUdfRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WasmUdfRegistry")
-            .field("count", &self.modules.read().map(|m| m.len()).unwrap_or(0))
-            .finish()
+            .field("count", &self.modules.read().map_or(0, |m| m.len()))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for WasmUdfRegistry {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl WasmUdfRegistry {
+    /// Creates an empty registry backed by a fuel-metered wasmtime engine.
+    ///
+    /// # Panics
+    /// Panics if wasmtime rejects the fuel-metering configuration, which only
+    /// happens on hosts without a supported code generator.
     #[must_use]
-    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -136,6 +148,11 @@ impl WasmUdfRegistry {
         &self.engine
     }
 
+    /// Compiles `bytecode_or_wat` (WASM binary or WAT text) and registers it as `name`,
+    /// replacing any UDF with the same name.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::InvalidInput` if the module does not compile.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn register(
         &self,
@@ -192,20 +209,22 @@ impl WasmUdfRegistry {
         ))
     }
 
+    #[must_use]
     pub fn unregister(&self, name: &str) -> Option<Arc<RegisteredUdf>> {
         let mut lock = self.modules.write().ok()?;
         lock.remove(name)
     }
 
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<RegisteredUdf>> {
         let lock = self.modules.read().ok()?;
         lock.get(name).cloned()
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<WasmUdfInfo> {
-        let lock = match self.modules.read() {
-            Ok(guard) => guard,
-            Err(_) => return Vec::new(),
+        let Ok(lock) = self.modules.read() else {
+            return Vec::new();
         };
         lock.values()
             .map(|udf| WasmUdfInfo {
@@ -218,6 +237,10 @@ impl WasmUdfRegistry {
             .collect()
     }
 
+    /// Creates the `_lilia_wasm_udf` catalog table if it does not exist.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the table cannot be created.
     pub fn init_catalog_table(conn: &NativeConnection) -> Result<()> {
         conn.exec(
             "CREATE TABLE IF NOT EXISTS _lilia_wasm_udf (
@@ -232,6 +255,10 @@ impl WasmUdfRegistry {
         Ok(())
     }
 
+    /// Persists `udf` in the catalog, replacing a previous entry with the same name.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the catalog cannot be written.
     pub fn save_to_catalog(conn: &NativeConnection, udf: &RegisteredUdf) -> Result<()> {
         Self::init_catalog_table(conn)?;
         let mut stmt = conn.prepare(
@@ -241,8 +268,8 @@ impl WasmUdfRegistry {
         )?;
         stmt.bind_text_static(1, &udf.name)?;
         stmt.bind_blob_static(2, &udf.bytecode)?;
-        stmt.bind_int64(3, udf.config.memory_limit_bytes as i64)?;
-        stmt.bind_int64(4, udf.config.fuel_limit as i64)?;
+        stmt.bind_int64(3, sql_int(udf.config.memory_limit_bytes))?;
+        stmt.bind_int64(4, sql_u64(udf.config.fuel_limit))?;
         if let Some(ref ep) = udf.config.entry_point {
             stmt.bind_text_static(5, ep)?;
         } else {
@@ -253,6 +280,10 @@ impl WasmUdfRegistry {
         Ok(())
     }
 
+    /// Removes the catalog entry for `name`, if any.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the catalog cannot be written.
     pub fn delete_from_catalog(conn: &NativeConnection, name: &str) -> Result<()> {
         Self::init_catalog_table(conn)?;
         let mut stmt = conn.prepare("DELETE FROM _lilia_wasm_udf WHERE name = ?1;")?;
@@ -261,6 +292,11 @@ impl WasmUdfRegistry {
         Ok(())
     }
 
+    /// Registers every UDF stored in the catalog and returns how many compiled.
+    /// Entries that no longer compile are skipped.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the catalog cannot be read.
     pub fn load_catalog(&self, conn: &NativeConnection) -> Result<usize> {
         Self::init_catalog_table(conn)?;
         let mut stmt = conn.prepare(
@@ -272,8 +308,8 @@ impl WasmUdfRegistry {
         while stmt.step()? {
             let name = stmt.column_text(0).to_string();
             let bytecode = stmt.column_blob(1).to_vec();
-            let memory_limit_bytes = stmt.column_int64(2) as usize;
-            let fuel_limit = stmt.column_int64(3) as u64;
+            let memory_limit_bytes = sql_count(stmt.column_int64(2));
+            let fuel_limit = sql_u64_value(stmt.column_int64(3));
             let entry_point = if stmt.column_type(4) == lilia_sqlite_native::ffi::SQLITE_NULL {
                 None
             } else {
@@ -311,12 +347,17 @@ impl std::fmt::Debug for WasmUdfCallContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WasmUdfCallContext")
             .field("fuel_limit", &self.fuel_limit)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WasmUdfCallContext {
+    /// Instantiates `registered` in a fresh fuel- and memory-limited store.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::Storage` if the store or instance cannot be set up, and
+    /// `ErrorCode::InvalidInput` if the module lacks its entry-point export.
     pub fn new(engine: &wasmtime::Engine, registered: &RegisteredUdf) -> Result<Self> {
         let limiter = UdfLimiter {
             memory_limit_bytes: registered.config.memory_limit_bytes,
@@ -379,7 +420,18 @@ impl WasmUdfCallContext {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Calls the UDF with SQLite arguments and reports its result to `ctx`.
+    ///
+    /// The calling convention follows the export's signature:
+    /// - numeric scalars passed in registers, one per SQL argument;
+    /// - one string/blob as `(ptr: i32, len: i32)`, optionally returning a packed
+    ///   `i64` of `(out_ptr << 32) | out_len`;
+    /// - one string/blob with a host-allocated output buffer:
+    ///   `(in_ptr, in_len, out_ptr, out_cap) -> out_len`.
+    ///
+    /// # Errors
+    /// Returns an error if the fuel budget cannot be reset. Guest traps and ABI
+    /// violations are reported to SQLite through `ctx` instead.
     pub fn invoke(&mut self, ctx: &NativeContext, user_args: &[NativeValue]) -> Result<()> {
         self.store
             .set_fuel(self.fuel_limit)
@@ -388,238 +440,220 @@ impl WasmUdfCallContext {
         let ty = self.func.ty(&self.store);
         let param_types: Vec<wasmtime::ValType> = ty.params().collect();
         let result_types: Vec<wasmtime::ValType> = ty.results().collect();
+        let all_i32 = param_types
+            .iter()
+            .all(|t| matches!(t, wasmtime::ValType::I32));
 
-        // Pattern 1: Numerical scalar mapping (Direct registers, zero-allocation)
-        if param_types.len() == user_args.len() && param_types.iter().all(is_numerical_type) {
-            let mut wasm_params = Vec::with_capacity(param_types.len());
-            for (arg, param_ty) in user_args.iter().zip(&param_types) {
-                match param_ty {
-                    wasmtime::ValType::F64 => {
-                        wasm_params.push(wasmtime::Val::F64(arg.as_double().to_bits()));
-                    }
-                    wasmtime::ValType::F32 => {
-                        let f = arg.as_double() as f32;
-                        wasm_params.push(wasmtime::Val::F32(f.to_bits()));
-                    }
-                    wasmtime::ValType::I64 => {
-                        wasm_params.push(wasmtime::Val::I64(arg.as_int64()));
-                    }
-                    wasmtime::ValType::I32 => {
-                        wasm_params.push(wasmtime::Val::I32(arg.as_int64() as i32));
-                    }
-                    _ => unreachable!(),
-                }
+        let outcome = match (param_types.len(), user_args) {
+            (count, args) if count == args.len() && param_types.iter().all(is_numerical_type) => {
+                self.call_numeric(&param_types, args, result_types.len())
             }
-
-            let mut wasm_results = vec![wasmtime::Val::I32(0); result_types.len()];
-            if let Err(trap) = self
-                .func
-                .call(&mut self.store, &wasm_params, &mut wasm_results)
-            {
-                let err = map_wasm_trap(trap);
-                ctx.set_result_error(&err.to_string());
-                return Ok(());
-            }
-
-            set_native_result(ctx, &wasm_results);
-            return Ok(());
+            (2, [arg]) if all_i32 => self.call_packed_bytes(arg, &result_types),
+            (4, [arg]) if all_i32 => self.call_buffered_bytes(arg),
+            (count, args) => Err(format!(
+                "wasm udf signature mismatch: expected {count} params, got {}",
+                args.len()
+            )),
+        };
+        match outcome {
+            Ok(output) => output.report(ctx),
+            Err(message) => ctx.set_result_error(&message),
         }
-
-        // Pattern 2: Single String/Blob with (in_ptr: i32, in_len: i32)
-        if param_types.len() == 2
-            && matches!(param_types[0], wasmtime::ValType::I32)
-            && matches!(param_types[1], wasmtime::ValType::I32)
-            && user_args.len() == 1
-        {
-            let input_bytes = if user_args[0].is_blob() {
-                user_args[0].as_blob()
-            } else {
-                user_args[0].as_text().as_bytes()
-            };
-
-            let Some(ref alloc) = self.alloc_fn else {
-                ctx.set_result_error("wasm udf requires an exported memory allocator (alloc/lilia_alloc) for string/blob arguments");
-                return Ok(());
-            };
-
-            let in_len = input_bytes.len() as i32;
-            let in_ptr = match alloc.call(&mut self.store, in_len) {
-                Ok(ptr) if ptr > 0 => ptr as u32,
-                _ => {
-                    ctx.set_result_error("wasm guest memory allocation failed");
-                    return Ok(());
-                }
-            };
-
-            let Some(ref mem) = self.memory else {
-                ctx.set_result_error("wasm udf missing linear memory export");
-                return Ok(());
-            };
-
-            if let Err(e) = mem.write(&mut self.store, in_ptr as usize, input_bytes) {
-                ctx.set_result_error(&format!("wasm memory write error: {e}"));
-                return Ok(());
-            }
-
-            let wasm_params = [
-                wasmtime::Val::I32(in_ptr as i32),
-                wasmtime::Val::I32(in_len),
-            ];
-            let mut wasm_results = vec![wasmtime::Val::I64(0); result_types.len()];
-
-            let call_res = self
-                .func
-                .call(&mut self.store, &wasm_params, &mut wasm_results);
-
-            // Clean up guest input buffer
-            if let Some(ref dealloc) = self.dealloc_fn {
-                let _ = dealloc.call(&mut self.store, (in_ptr as i32, in_len));
-            }
-
-            if let Err(trap) = call_res {
-                let err = map_wasm_trap(trap);
-                ctx.set_result_error(&err.to_string());
-                return Ok(());
-            }
-
-            // Inspect return value
-            if result_types.len() == 1 && matches!(result_types[0], wasmtime::ValType::I64) {
-                if let wasmtime::Val::I64(packed) = wasm_results[0] {
-                    let out_ptr = ((packed >> 32) & 0xFFFF_FFFF) as u32 as usize;
-                    let out_len = (packed & 0xFFFF_FFFF) as u32 as usize;
-
-                    if out_ptr > 0 && out_len > 0 {
-                        let mut buf = vec![0u8; out_len];
-                        if let Err(e) = mem.read(&self.store, out_ptr, &mut buf) {
-                            ctx.set_result_error(&format!("wasm memory read error: {e}"));
-                            return Ok(());
-                        }
-
-                        if let Some(ref dealloc) = self.dealloc_fn {
-                            let _ = dealloc.call(&mut self.store, (out_ptr as i32, out_len as i32));
-                        }
-
-                        if let Ok(s) = std::str::from_utf8(&buf) {
-                            ctx.set_result_text(s);
-                        } else {
-                            ctx.set_result_blob(&buf);
-                        }
-                        return Ok(());
-                    }
-                }
-            }
-
-            set_native_result(ctx, &wasm_results);
-            return Ok(());
-        }
-
-        // Pattern 3: Buffer Output: (in_ptr: i32, in_len: i32, out_ptr: i32, out_cap: i32) -> i32 (out_len)
-        if param_types.len() == 4
-            && param_types
-                .iter()
-                .all(|t| matches!(t, wasmtime::ValType::I32))
-            && user_args.len() == 1
-        {
-            let input_bytes = if user_args[0].is_blob() {
-                user_args[0].as_blob()
-            } else {
-                user_args[0].as_text().as_bytes()
-            };
-
-            let Some(ref alloc) = self.alloc_fn else {
-                ctx.set_result_error("wasm udf requires an exported memory allocator");
-                return Ok(());
-            };
-
-            let in_len = input_bytes.len() as i32;
-            let in_ptr = match alloc.call(&mut self.store, in_len) {
-                Ok(ptr) if ptr > 0 => ptr as u32,
-                _ => {
-                    ctx.set_result_error("wasm memory alloc failed for input");
-                    return Ok(());
-                }
-            };
-
-            let out_cap = in_len + 256;
-            let out_ptr = match alloc.call(&mut self.store, out_cap) {
-                Ok(ptr) if ptr > 0 => ptr as u32,
-                _ => {
-                    if let Some(ref dealloc) = self.dealloc_fn {
-                        let _ = dealloc.call(&mut self.store, (in_ptr as i32, in_len));
-                    }
-                    ctx.set_result_error("wasm memory alloc failed for output buffer");
-                    return Ok(());
-                }
-            };
-
-            let Some(ref mem) = self.memory else {
-                ctx.set_result_error("wasm udf missing linear memory export");
-                return Ok(());
-            };
-
-            if let Err(e) = mem.write(&mut self.store, in_ptr as usize, input_bytes) {
-                ctx.set_result_error(&format!("wasm memory write error: {e}"));
-                return Ok(());
-            }
-
-            let wasm_params = [
-                wasmtime::Val::I32(in_ptr as i32),
-                wasmtime::Val::I32(in_len),
-                wasmtime::Val::I32(out_ptr as i32),
-                wasmtime::Val::I32(out_cap),
-            ];
-            let mut wasm_results = [wasmtime::Val::I32(0)];
-
-            let call_res = self
-                .func
-                .call(&mut self.store, &wasm_params, &mut wasm_results);
-
-            let res = match call_res {
-                Ok(()) => {
-                    let out_len = match wasm_results[0] {
-                        wasmtime::Val::I32(len) if len >= 0 => len as usize,
-                        _ => 0,
-                    };
-                    if out_len > out_cap as usize {
-                        ctx.set_result_error("wasm udf output length exceeded capacity");
-                        Ok(())
-                    } else {
-                        let mut buf = vec![0u8; out_len];
-                        if let Err(e) = mem.read(&self.store, out_ptr as usize, &mut buf) {
-                            ctx.set_result_error(&format!("wasm memory read error: {e}"));
-                            Ok(())
-                        } else {
-                            if let Ok(s) = std::str::from_utf8(&buf) {
-                                ctx.set_result_text(s);
-                            } else {
-                                ctx.set_result_blob(&buf);
-                            }
-                            Ok(())
-                        }
-                    }
-                }
-                Err(trap) => {
-                    let err = map_wasm_trap(trap);
-                    ctx.set_result_error(&err.to_string());
-                    Ok(())
-                }
-            };
-
-            if let Some(ref dealloc) = self.dealloc_fn {
-                let _ = dealloc.call(&mut self.store, (in_ptr as i32, in_len));
-                let _ = dealloc.call(&mut self.store, (out_ptr as i32, out_cap));
-            }
-
-            return res;
-        }
-
-        ctx.set_result_error(&format!(
-            "wasm udf signature mismatch: expected {} params, got {}",
-            param_types.len(),
-            user_args.len()
-        ));
         Ok(())
     }
+
+    /// Passes numeric SQL arguments directly in registers.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "SQLite REAL is f64; an f32 parameter receives the nearest f32, as any WASM host does"
+    )]
+    fn call_numeric(
+        &mut self,
+        param_types: &[wasmtime::ValType],
+        args: &[NativeValue],
+        result_count: usize,
+    ) -> std::result::Result<UdfOutput, String> {
+        let mut params = Vec::with_capacity(param_types.len());
+        for (index, (arg, param_ty)) in args.iter().zip(param_types).enumerate() {
+            params.push(match param_ty {
+                wasmtime::ValType::F64 => wasmtime::Val::F64(arg.as_double().to_bits()),
+                wasmtime::ValType::F32 => wasmtime::Val::F32((arg.as_double() as f32).to_bits()),
+                wasmtime::ValType::I64 => wasmtime::Val::I64(arg.as_int64()),
+                wasmtime::ValType::I32 => {
+                    let value = i32::try_from(arg.as_int64()).map_err(|_| {
+                        format!(
+                            "wasm udf argument {} does not fit in an i32 parameter",
+                            index + 1
+                        )
+                    })?;
+                    wasmtime::Val::I32(value)
+                }
+                other => return Err(format!("unsupported wasm udf parameter type {other}")),
+            });
+        }
+        let mut results = vec![wasmtime::Val::I32(0); result_count];
+        self.func
+            .call(&mut self.store, &params, &mut results)
+            .map_err(|trap| map_wasm_trap(trap).to_string())?;
+        Ok(UdfOutput::Values(results))
+    }
+
+    /// Passes one string/blob as `(ptr, len)`. An `i64` result is read as a packed
+    /// `(out_ptr << 32) | out_len` guest buffer when both halves are non-zero.
+    fn call_packed_bytes(
+        &mut self,
+        arg: &NativeValue,
+        result_types: &[wasmtime::ValType],
+    ) -> std::result::Result<UdfOutput, String> {
+        let (in_ptr, in_len) = self.copy_into_guest(native_bytes(arg))?;
+        let mut results = vec![wasmtime::Val::I64(0); result_types.len()];
+        let call = self.func.call(
+            &mut self.store,
+            &[wasmtime::Val::I32(in_ptr), wasmtime::Val::I32(in_len)],
+            &mut results,
+        );
+        self.guest_free(in_ptr, in_len);
+        call.map_err(|trap| map_wasm_trap(trap).to_string())?;
+
+        if let [wasmtime::Val::I64(packed)] = results[..] {
+            let [p0, p1, p2, p3, l0, l1, l2, l3] = packed.to_be_bytes();
+            let out_ptr = u32::from_be_bytes([p0, p1, p2, p3]);
+            let out_len = u32::from_be_bytes([l0, l1, l2, l3]);
+            if out_ptr > 0 && out_len > 0 {
+                let output = self.read_guest(out_ptr, out_len);
+                self.guest_free(out_ptr.cast_signed(), out_len.cast_signed());
+                return output.map(UdfOutput::Bytes);
+            }
+        }
+        Ok(UdfOutput::Values(results))
+    }
+
+    /// Passes one string/blob plus a host-allocated output buffer of
+    /// `in_len + 256` bytes; the export returns the number of bytes written.
+    fn call_buffered_bytes(&mut self, arg: &NativeValue) -> std::result::Result<UdfOutput, String> {
+        let (in_ptr, in_len) = self.copy_into_guest(native_bytes(arg))?;
+        let Some(out_cap) = in_len.checked_add(256) else {
+            self.guest_free(in_ptr, in_len);
+            return Err("wasm udf input is too large for an output buffer".to_string());
+        };
+        let out_ptr = match self.guest_alloc(out_cap) {
+            Ok(ptr) => ptr,
+            Err(message) => {
+                self.guest_free(in_ptr, in_len);
+                return Err(message);
+            }
+        };
+
+        let mut results = [wasmtime::Val::I32(0)];
+        let call = self.func.call(
+            &mut self.store,
+            &[
+                wasmtime::Val::I32(in_ptr),
+                wasmtime::Val::I32(in_len),
+                wasmtime::Val::I32(out_ptr),
+                wasmtime::Val::I32(out_cap),
+            ],
+            &mut results,
+        );
+        let output = call
+            .map_err(|trap| map_wasm_trap(trap).to_string())
+            .and_then(|()| {
+                let out_len = match results[0] {
+                    wasmtime::Val::I32(len) => u32::try_from(len).unwrap_or(0),
+                    _ => 0,
+                };
+                if out_len > out_cap.cast_unsigned() {
+                    return Err("wasm udf output length exceeded capacity".to_string());
+                }
+                self.read_guest(out_ptr.cast_unsigned(), out_len)
+            });
+        self.guest_free(in_ptr, in_len);
+        self.guest_free(out_ptr, out_cap);
+        output.map(UdfOutput::Bytes)
+    }
+
+    /// Allocates `len` bytes in guest memory and returns the guest pointer.
+    fn guest_alloc(&mut self, len: i32) -> std::result::Result<i32, String> {
+        let Some(alloc) = &self.alloc_fn else {
+            return Err("wasm udf requires an exported memory allocator (alloc/lilia_alloc) for string/blob arguments".to_string());
+        };
+        match alloc.call(&mut self.store, len) {
+            Ok(ptr) if ptr > 0 => Ok(ptr),
+            _ => Err("wasm guest memory allocation failed".to_string()),
+        }
+    }
+
+    /// Releases a guest buffer when the module exports a deallocator. Release
+    /// failures are ignored: the store is discarded with the call context anyway.
+    fn guest_free(&mut self, ptr: i32, len: i32) {
+        if let Some(dealloc) = &self.dealloc_fn {
+            dealloc.call(&mut self.store, (ptr, len)).ok();
+        }
+    }
+
+    /// Allocates a guest buffer and copies `bytes` into it, returning `(ptr, len)`.
+    fn copy_into_guest(&mut self, bytes: &[u8]) -> std::result::Result<(i32, i32), String> {
+        let len = i32::try_from(bytes.len())
+            .map_err(|_| "wasm udf argument exceeds 2 GiB".to_string())?;
+        let ptr = self.guest_alloc(len)?;
+        let Some(memory) = self.memory else {
+            self.guest_free(ptr, len);
+            return Err("wasm udf missing linear memory export".to_string());
+        };
+        if let Err(e) = memory.write(&mut self.store, guest_offset(ptr.cast_unsigned()), bytes) {
+            self.guest_free(ptr, len);
+            return Err(format!("wasm memory write error: {e}"));
+        }
+        Ok((ptr, len))
+    }
+
+    /// Copies `len` bytes out of guest memory starting at `ptr`.
+    fn read_guest(&self, ptr: u32, len: u32) -> std::result::Result<Vec<u8>, String> {
+        let Some(memory) = self.memory else {
+            return Err("wasm udf missing linear memory export".to_string());
+        };
+        let mut buf = vec![0u8; guest_offset(len)];
+        memory
+            .read(&self.store, guest_offset(ptr), &mut buf)
+            .map_err(|e| format!("wasm memory read error: {e}"))?;
+        Ok(buf)
+    }
+}
+
+/// What a UDF call produced: raw return values, or bytes read from guest memory.
+#[cfg(not(target_arch = "wasm32"))]
+enum UdfOutput {
+    Values(Vec<wasmtime::Val>),
+    Bytes(Vec<u8>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl UdfOutput {
+    fn report(self, ctx: &NativeContext) {
+        match self {
+            Self::Values(values) => set_native_result(ctx, &values),
+            Self::Bytes(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(text) => ctx.set_result_text(text),
+                Err(_) => ctx.set_result_blob(&bytes),
+            },
+        }
+    }
+}
+
+/// Bytes of a string or blob SQL argument.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_bytes(arg: &NativeValue) -> &[u8] {
+    if arg.is_blob() {
+        arg.as_blob()
+    } else {
+        arg.as_text().as_bytes()
+    }
+}
+
+/// Host offset of a wasm32 guest address or length (always fits: `usize` is at least 32 bits).
+#[cfg(not(target_arch = "wasm32"))]
+fn guest_offset(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

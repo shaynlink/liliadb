@@ -56,6 +56,9 @@ impl SecurityRegistry {
     }
 
     /// Load persisted policies and masking rules from SQLite metadata tables.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the security metadata tables cannot be read.
     pub fn load_from_connection(&self, conn: &NativeConnection) -> Result<()> {
         // 1. Load RLS policies
         let mut stmt = conn.prepare(
@@ -234,6 +237,10 @@ impl<'a> SecurityManager<'a> {
     }
 
     /// Registers and persists a new Row-Level Security (RLS) policy.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::InvalidInput` if the name or table is invalid or the
+    /// condition does not parse, and the storage error if it cannot be persisted.
     pub fn create_policy(&self, name: impl Into<String>, policy: Policy) -> Result<()> {
         let name_str = name.into();
         crate::storage::validate_name("policy_name", &name_str)?;
@@ -251,7 +258,7 @@ impl<'a> SecurityManager<'a> {
         let created_at_ms = now_ms();
         let named = NamedPolicy {
             name: name_str.clone(),
-            policy: policy.clone(),
+            policy,
             created_at_ms: u64::try_from(created_at_ms.max(0)).unwrap_or(0),
         };
 
@@ -263,9 +270,9 @@ impl<'a> SecurityManager<'a> {
              ON CONFLICT(name) DO UPDATE SET table_name=excluded.table_name, condition=excluded.condition, action=excluded.action;",
         )?;
         stmt.bind_text_static(1, &name_str)?;
-        stmt.bind_text_static(2, &policy.table)?;
-        stmt.bind_text_static(3, &policy.condition)?;
-        stmt.bind_text_static(4, policy.action.as_str())?;
+        stmt.bind_text_static(2, &named.policy.table)?;
+        stmt.bind_text_static(3, &named.policy.condition)?;
+        stmt.bind_text_static(4, named.policy.action.as_str())?;
         stmt.bind_int64(5, created_at_ms)?;
         stmt.step()?;
         drop(stmt);
@@ -275,7 +282,10 @@ impl<'a> SecurityManager<'a> {
         Ok(())
     }
 
-    /// Removes a previously registered RLS policy.
+    /// Removes a previously registered RLS policy. Returns whether it existed.
+    ///
+    /// # Errors
+    /// Returns the storage error if the policy table cannot be written.
     pub fn drop_policy(&self, name: &str) -> Result<bool> {
         let mut writer = self.db.lock_writer()?;
         let tx = writer.transaction()?;
@@ -301,6 +311,10 @@ impl<'a> SecurityManager<'a> {
     }
 
     /// Registers and persists a Dynamic Data Masking rule.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::InvalidInput` if the table name or path is invalid, and
+    /// the storage error if the rule cannot be persisted.
     pub fn create_masking_rule(&self, rule: MaskingRule) -> Result<()> {
         crate::storage::validate_name("table", &rule.table)?;
         if rule.path.is_empty() {
@@ -345,7 +359,10 @@ impl<'a> SecurityManager<'a> {
         Ok(())
     }
 
-    /// Drops a masking rule for the specified table and path.
+    /// Drops a masking rule for the specified table and path. Returns whether it existed.
+    ///
+    /// # Errors
+    /// Returns the storage error if the masking rule table cannot be written.
     pub fn drop_masking_rule(&self, table: &str, path: &str) -> Result<bool> {
         let rule_id = format!("{table}:{path}");
         let mut writer = self.db.lock_writer()?;
@@ -407,11 +424,19 @@ impl<'a> SecuredDatabase<'a> {
         Self { db, context }
     }
 
+    /// Same as [`Database::json_get`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_get`].
     pub fn json_get(&self, space: &str, id: &str) -> Result<Option<JsonEntry>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.json_get(space, id)
     }
 
+    /// Same as [`Database::json_scan`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_scan`].
     pub fn json_scan(
         &self,
         space: &str,
@@ -422,6 +447,10 @@ impl<'a> SecuredDatabase<'a> {
         self.db.json_scan(space, after, limit)
     }
 
+    /// Same as [`Database::json_find`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_find`].
     pub fn json_find(
         &self,
         space: &str,
@@ -433,6 +462,10 @@ impl<'a> SecuredDatabase<'a> {
         self.db.json_find(space, query, after_id, limit)
     }
 
+    /// Same as [`Database::json_extract`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_extract`].
     pub fn json_extract(
         &self,
         space: &str,
@@ -443,26 +476,46 @@ impl<'a> SecuredDatabase<'a> {
         self.db.json_extract(space, id, path)
     }
 
+    /// Same as [`Database::json_extract_str`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_extract_str`].
     pub fn json_extract_str(&self, space: &str, id: &str, path: &str) -> Result<Option<String>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.json_extract_str(space, id, path)
     }
 
+    /// Same as [`Database::json_extract_i64`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_extract_i64`].
     pub fn json_extract_i64(&self, space: &str, id: &str, path: &str) -> Result<Option<i64>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.json_extract_i64(space, id, path)
     }
 
+    /// Same as [`Database::json_extract_f64`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_extract_f64`].
     pub fn json_extract_f64(&self, space: &str, id: &str, path: &str) -> Result<Option<f64>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.json_extract_f64(space, id, path)
     }
 
+    /// Same as [`Database::json_extract_bool`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::json_extract_bool`].
     pub fn json_extract_bool(&self, space: &str, id: &str, path: &str) -> Result<Option<bool>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.json_extract_bool(space, id, path)
     }
 
+    /// Applies `json_put` through [`Database::batch`] under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::batch`], including a row-level security denial.
     pub fn json_put(
         &self,
         space: &str,
@@ -481,6 +534,10 @@ impl<'a> SecuredDatabase<'a> {
             .ok_or_else(|| LiliaError::new(ErrorCode::Storage, "empty result from json_put", false))
     }
 
+    /// Applies `json_delete` through [`Database::batch`] under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::batch`], including a row-level security denial.
     pub fn json_delete(&self, space: &str, id: &str) -> Result<bool> {
         let _guard = self.db.security().enter_context(&self.context);
         let res = self.db.batch(&[lilia_core::BatchOperation::JsonDelete {
@@ -494,11 +551,19 @@ impl<'a> SecuredDatabase<'a> {
         Ok(first.deleted)
     }
 
+    /// Same as [`Database::kv_get`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::kv_get`].
     pub fn kv_get(&self, namespace: &str, key: &[u8]) -> Result<Option<KvEntry>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.kv_get(namespace, key)
     }
 
+    /// Applies `kv_put` through [`Database::batch`] under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::batch`], including a row-level security denial.
     pub fn kv_put(&self, namespace: &str, key: &[u8], value: &[u8]) -> Result<MutationResult> {
         let _guard = self.db.security().enter_context(&self.context);
         let res = self.db.batch(&[lilia_core::BatchOperation::KvSet {
@@ -513,6 +578,10 @@ impl<'a> SecuredDatabase<'a> {
             .ok_or_else(|| LiliaError::new(ErrorCode::Storage, "empty result from kv_put", false))
     }
 
+    /// Applies `kv_delete` through [`Database::batch`] under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::batch`], including a row-level security denial.
     pub fn kv_delete(&self, namespace: &str, key: &[u8]) -> Result<bool> {
         let _guard = self.db.security().enter_context(&self.context);
         let res = self.db.batch(&[lilia_core::BatchOperation::KvDelete {
@@ -526,6 +595,10 @@ impl<'a> SecuredDatabase<'a> {
         Ok(first.deleted)
     }
 
+    /// Same as [`Database::kv_scan`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::kv_scan`].
     pub fn kv_scan(
         &self,
         namespace: &str,
@@ -536,16 +609,28 @@ impl<'a> SecuredDatabase<'a> {
         self.db.kv_scan(namespace, after, limit)
     }
 
+    /// Same as [`Database::sql_query`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::sql_query`].
     pub fn sql_query(&self, sql: &str, params: &[serde_json::Value]) -> Result<SqlQueryResult> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.sql_query(sql, params)
     }
 
+    /// Same as [`Database::fts_search`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::fts_search`].
     pub fn fts_search(&self, collection: &str, query: &str, limit: u32) -> Result<Vec<FtsHit>> {
         let _guard = self.db.security().enter_context(&self.context);
         self.db.fts_search(collection, query, limit)
     }
 
+    /// Same as [`Database::fts_fuzzy_search`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Database::fts_fuzzy_search`].
     pub fn fts_fuzzy_search(
         &self,
         collection: &str,
@@ -572,11 +657,19 @@ impl SecuredDatabaseArc {
         Self { db, context }
     }
 
+    /// Same as [`SecuredDatabase::json_get`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`SecuredDatabase::json_get`].
     pub fn json_get(&self, space: &str, id: &str) -> Result<Option<JsonEntry>> {
         let secured = SecuredDatabase::new(&self.db, self.context.clone());
         secured.json_get(space, id)
     }
 
+    /// Same as [`SecuredDatabase::json_scan`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`SecuredDatabase::json_scan`].
     pub fn json_scan(
         &self,
         space: &str,
@@ -587,6 +680,10 @@ impl SecuredDatabaseArc {
         secured.json_scan(space, after, limit)
     }
 
+    /// Same as [`SecuredDatabase::json_find`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`SecuredDatabase::json_find`].
     pub fn json_find(
         &self,
         space: &str,
@@ -598,6 +695,10 @@ impl SecuredDatabaseArc {
         secured.json_find(space, query, after_id, limit)
     }
 
+    /// Same as [`SecuredDatabase::sql_query`], evaluated under this handle's security context.
+    ///
+    /// # Errors
+    /// Returns the errors of [`SecuredDatabase::sql_query`].
     pub fn sql_query(&self, sql: &str, params: &[serde_json::Value]) -> Result<SqlQueryResult> {
         let secured = SecuredDatabase::new(&self.db, self.context.clone());
         secured.sql_query(sql, params)

@@ -61,7 +61,7 @@ fn test_auto_repair_recovers_corrupted_page_without_data_loss() {
         file.seek(SeekFrom::Start(page2_offset + 500)).unwrap();
         let mut bad_byte = [0u8; 1];
         file.read_exact(&mut bad_byte).unwrap();
-        bad_byte[0] ^= 0b01010101; // flip 4 bits!
+        bad_byte[0] ^= 0b0101_0101; // flip 4 bits!
         file.seek(SeekFrom::Start(page2_offset + 500)).unwrap();
         file.write_all(&bad_byte).unwrap();
         file.sync_all().unwrap();

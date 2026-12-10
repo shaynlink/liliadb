@@ -44,7 +44,7 @@ impl std::fmt::Debug for JitPredicateCache {
             .field("entries", &self.cache.read().len())
             .field("capacity", &self.capacity)
             .field("stats", &self.stats())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -61,6 +61,10 @@ impl JitPredicateCache {
     }
 
     /// Retrieves an already-compiled predicate or compiles and caches it.
+    ///
+    /// # Errors
+    /// Returns an error if the expression cannot be JIT-compiled (see
+    /// [`JitCompiler::compile`]) or the native code module cannot be created.
     pub fn get_or_compile(&self, expr: &Expr) -> Result<Arc<CompiledPredicate>> {
         let key = expr_cache_key(expr);
 
@@ -87,8 +91,8 @@ impl JitPredicateCache {
             write.clear();
         }
 
-        let compiler = JitCompiler::new()?;
-        let compiled = Arc::new(compiler.compile(expr)?);
+        let jit = JitCompiler::new()?;
+        let compiled = Arc::new(jit.compile(expr)?);
         self.compilations.fetch_add(1, Ordering::Relaxed);
 
         write.insert(key, Arc::clone(&compiled));

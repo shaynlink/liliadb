@@ -5,13 +5,12 @@ use lilia_core::crdt::{LwwJsonDocument, OrSet, PNCounter};
 use lilia_core::hlc::{ConflictResolutionStrategy, Hlc};
 use lilia_core::timeseries::{DownsampleAggregation, TimeSeriesLifecyclePolicy, TimeSeriesPoint};
 use lilia_core::{
-    BatchOperation, CentralityType, ComponentType, Direction, Durability, FtsHit, GpsPoint,
-    HnswConfig, KvEntry, PageRankConfig, ResourceProfile, VectorElementType, VectorHit,
-    VectorMetric,
+    CentralityType, ComponentType, Direction, Durability, FtsHit, GpsPoint, HnswConfig, KvEntry,
+    PageRankConfig, ResourceProfile, VectorElementType, VectorHit, VectorMetric,
 };
 use lilia_graph::DatabaseGraphExt;
 use lilia_storage_sqlite::{Database, DatabaseOptions};
-use napi::bindgen_prelude::{Buffer, Error, Result, Status};
+use napi::bindgen_prelude::{Error, Result, Status};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -406,21 +405,6 @@ pub fn json_put_hlc(
         .json_put_hlc(space, id, value, parsed_hlc, parsed_parent, strat)
         .map_err(napi_error)?;
     to_json_string(&outcome)
-}
-
-pub fn batch_json(db: &Database, operations_json: &str) -> Result<String> {
-    let operations: Vec<BatchOperation> = from_json_str(operations_json)?;
-    let result = db.batch(&operations).map_err(napi_error)?;
-    to_json_string(&result)
-}
-
-pub fn batch_msgpack(db: &Database, payload: &[u8]) -> Result<Buffer> {
-    let operations: Vec<BatchOperation> =
-        rmp_serde::from_slice(payload).map_err(|error| invalid_arg(error.to_string()))?;
-    let result = db.batch(&operations).map_err(napi_error)?;
-    let bytes = rmp_serde::to_vec_named(&result)
-        .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))?;
-    Ok(Buffer::from(bytes))
 }
 
 pub fn sql_query(db: &Database, sql: &str, params_json: Option<&str>) -> Result<String> {

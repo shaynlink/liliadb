@@ -16,6 +16,10 @@ struct FriendRecommendation {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_lilia_ql_full_hybrid_pipeline() {
     let (_dir, db) = setup_test_db();
 
@@ -174,7 +178,7 @@ fn test_lilia_ql_full_hybrid_pipeline() {
         .filter(doc! { "plan": "pro", "active": true })
         .traverse_graph("FOLLOWS", Direction::Outbound)
         .search_fts("technologies", "rust database")
-        .with_vector_near("bio_embedding", &user_vec, 0.85)
+        .with_vector_near("bio_embedding", user_vec, 0.85)
         .project(projection! {
             "user_name": "$.name",
             "friend_name": "$graph.target.name",
@@ -197,7 +201,7 @@ fn test_lilia_ql_full_hybrid_pipeline() {
         .filter(doc! { "plan": "pro", "active": true })
         .traverse_graph("FOLLOWS", Direction::Outbound)
         .search_fts("technologies", "rust database")
-        .with_vector_near("bio_embedding", &user_vec, 0.85)
+        .with_vector_near("bio_embedding", user_vec, 0.85)
         .project(projection! {
             "user_name": "$.name",
             "friend_name": "$graph.target.name",
@@ -286,7 +290,7 @@ fn test_lilia_ql_fts_and_vector_direct() {
     let results = db
         .query()
         .from_fts("articles", "database")
-        .with_vector_near("articles_vec", &query_vec, 0.8)
+        .with_vector_near("articles_vec", query_vec, 0.8)
         .project(projection! {
             "doc_id": "$.id",
             "snippet": "$fts_snippet",
@@ -312,7 +316,7 @@ fn test_lilia_ql_explain_plan() {
         .filter(doc! { "plan": "pro" })
         .traverse_graph("FOLLOWS", Direction::Outbound)
         .search_fts("technologies", "rust")
-        .with_vector_near("bio_embedding", &[1.0_f32, 0.0], 0.85)
+        .with_vector_near("bio_embedding", [1.0_f32, 0.0], 0.85)
         .project(projection! {
             "name": "$.name",
             "rrf": "$rrf_score",
@@ -322,7 +326,7 @@ fn test_lilia_ql_explain_plan() {
 
     assert!(plan.vector_prefilter);
     assert!(plan.rrf_active);
-    assert!(!plan.stages.is_empty());
+    assert_ne!(plan.stages, [] as [std::string::String; 0]);
 }
 
 #[test]

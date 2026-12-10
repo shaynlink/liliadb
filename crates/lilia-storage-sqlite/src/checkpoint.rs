@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread::{self, JoinHandle};
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub use lilia_core::CheckpointStats;
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,8 +70,8 @@ impl Checkpointer {
                     &receive,
                     &shared,
                     cas.as_deref(),
-                    wear,
-                    parity,
+                    wear.as_deref(),
+                    parity.as_deref(),
                 );
             })
             .map_err(|error| LiliaError::new(ErrorCode::Io, error.to_string(), false))?;
@@ -144,13 +145,13 @@ fn run(
     receive: &mpsc::Receiver<()>,
     stats: &Mutex<CheckpointStats>,
     cas: Option<&crate::cas::CasEngine>,
-    wear: Option<Arc<crate::wear::FlashWearManager>>,
-    parity: Option<Arc<crate::parity::ParityManager>>,
+    wear: Option<&crate::wear::FlashWearManager>,
+    parity: Option<&crate::parity::ParityManager>,
 ) {
     let mut tick = Instant::now();
     let mut defer_until_tick = false;
     loop {
-        let current_interval_ms = wear.as_ref().map_or(policy.interval_ms, |w| {
+        let current_interval_ms = wear.map_or(policy.interval_ms, |w| {
             w.adaptive_interval(policy.interval_ms)
         });
         let interval = Duration::from_millis(current_interval_ms);
@@ -185,11 +186,11 @@ fn run(
                     let copied_bytes = u64::try_from(copied)
                         .unwrap_or(0)
                         .saturating_mul(frame_bytes);
-                    if let Some(w) = wear.as_ref() {
+                    if let Some(w) = wear {
                         w.record_db_write(copied_bytes);
                         w.record_fsync();
                     }
-                    if let Some(p) = parity.as_ref() {
+                    if let Some(p) = parity {
                         let _ = p.sync_all();
                     }
                 }

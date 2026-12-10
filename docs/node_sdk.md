@@ -149,8 +149,9 @@ const db = await Database.open({
 
 ### Daemon Mode
 
-Connects to an isolated `lilia-daemon` process over length-prefixed MessagePack on local
-IPC.
+Connects to an isolated `lilia-daemon` process over length-prefixed rkyv frames on local
+IPC. The rkyv layout is produced and validated by the native addon (`encodeDaemonRequest` /
+`decodeDaemonResponse`), so daemon mode needs the platform package too.
 
 ```typescript
 const db = await Database.open({

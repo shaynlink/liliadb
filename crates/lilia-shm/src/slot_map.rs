@@ -10,6 +10,17 @@ use crate::slot::{
 pub const MAX_PROBES: usize = 32;
 pub const SEQLOCK_SPIN_LIMIT: usize = 8;
 
+/// Arena location and metadata of one record, as published in its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotRecord {
+    pub key_offset: u32,
+    pub val_offset: u32,
+    pub val_len: u32,
+    pub version: u64,
+    pub expires_at_ms: Option<i64>,
+    pub kind: ShmDataKind,
+}
+
 /// Lock-Free hash map of slots inside shared memory.
 #[derive(Debug, Clone, Copy)]
 pub struct LockFreeSlotMap<'a> {
@@ -44,6 +55,7 @@ impl<'a> LockFreeSlotMap<'a> {
     ///
     /// No locks are held, no syscalls are issued, and no heap allocation occurs.
     #[inline]
+    #[must_use]
     pub fn get_zero_copy(
         &self,
         space: &str,
@@ -138,12 +150,7 @@ impl<'a> LockFreeSlotMap<'a> {
         &self,
         space: &str,
         key: &[u8],
-        key_offset: u32,
-        val_offset: u32,
-        val_len: u32,
-        version: u64,
-        expires_at_ms: Option<i64>,
-        kind: ShmDataKind,
+        record: SlotRecord,
         epoch: u64,
         now_ms: i64,
     ) -> Result<()> {
@@ -188,14 +195,14 @@ impl<'a> LockFreeSlotMap<'a> {
         slot.epoch.store(epoch, Ordering::Relaxed);
         slot.key_hash.store(hash, Ordering::Relaxed);
         slot.space_hash.store(sp_hash, Ordering::Relaxed);
-        slot.key_offset.store(key_offset, Ordering::Relaxed);
+        slot.key_offset.store(record.key_offset, Ordering::Relaxed);
         slot.key_len.store(key.len() as u32, Ordering::Relaxed);
-        slot.val_offset.store(val_offset, Ordering::Relaxed);
-        slot.val_len.store(val_len, Ordering::Relaxed);
-        slot.version.store(version, Ordering::Relaxed);
+        slot.val_offset.store(record.val_offset, Ordering::Relaxed);
+        slot.val_len.store(record.val_len, Ordering::Relaxed);
+        slot.version.store(record.version, Ordering::Relaxed);
         slot.expires_at_ms
-            .store(expires_at_ms.unwrap_or(0), Ordering::Relaxed);
-        slot.data_kind.store(kind as u8, Ordering::Relaxed);
+            .store(record.expires_at_ms.unwrap_or(0), Ordering::Relaxed);
+        slot.data_kind.store(record.kind as u8, Ordering::Relaxed);
         slot.flags.store(SLOT_FLAG_ACTIVE, Ordering::Relaxed);
 
         // Commit with even sequence number
@@ -210,6 +217,7 @@ impl<'a> LockFreeSlotMap<'a> {
     }
 
     /// Mark a key as deleted in shared memory.
+    #[must_use]
     pub fn delete(&self, space: &str, key: &[u8]) -> bool {
         let hash = shm_hash(space, key);
         let start_idx = (hash as usize) & self.mask;
@@ -238,11 +246,13 @@ impl<'a> LockFreeSlotMap<'a> {
     }
 
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.slot_count.load(Ordering::Relaxed) as usize
     }
 
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

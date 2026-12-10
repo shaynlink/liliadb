@@ -29,6 +29,10 @@ mod http;
 
 #[derive(Debug, Parser)]
 #[command(version, about = "LiliaDB local daemon")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line flag parsed by clap"
+)]
 struct Arguments {
     #[arg(long)]
     database: PathBuf,

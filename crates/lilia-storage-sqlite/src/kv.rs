@@ -27,7 +27,7 @@ impl Database {
                 lilia_core::security::PolicyAction::Insert
                 | lilia_core::security::PolicyAction::Update
                 | lilia_core::security::PolicyAction::Delete => np.policy.action.applies_to_write(),
-                _ => true,
+                lilia_core::security::PolicyAction::All => true,
             };
             if !applies {
                 continue;
@@ -54,17 +54,9 @@ impl Database {
             let expired = cached.expires_at_ms.is_some_and(|exp| exp <= now_ms());
             if !expired {
                 if let Some(ref prefetcher) = self.prefetcher {
-                    prefetcher.on_access(lilia_core::AccessTarget::kv(namespace, key));
+                    prefetcher.on_access(&lilia_core::AccessTarget::kv(namespace, key));
                 }
-                if !self.is_kv_entry_authorized(
-                    namespace,
-                    &cached.key,
-                    &cached.value,
-                    lilia_core::security::PolicyAction::Select,
-                ) {
-                    return Ok(None);
-                }
-                return Ok(Some((*cached).clone()));
+                return Ok(self.readable_kv((*cached).clone()));
             }
             self.cache.invalidate_kv(namespace, key);
         }
@@ -75,19 +67,10 @@ impl Database {
                 let Some(snap) = self.mem_engine.kv.get(namespace, key, now, true) else {
                     return Ok(None);
                 };
-                let value = self.codec.decode(&snap.value)?;
-                if !self.is_kv_entry_authorized(
-                    namespace,
-                    key,
-                    &value,
-                    lilia_core::security::PolicyAction::Select,
-                ) {
-                    return Ok(None);
-                }
-                return Ok(Some(KvEntry {
+                return Ok(self.readable_kv(KvEntry {
                     namespace: namespace.to_owned(),
                     key: key.to_vec(),
-                    value,
+                    value: self.codec.decode(&snap.value)?,
                     version: snap.version,
                     expires_at_ms: snap.expires_at_ms,
                 }));
@@ -100,19 +83,10 @@ impl Database {
                             if expires_at_ms.is_some_and(|exp| exp <= now) {
                                 return Ok(None);
                             }
-                            let value = self.codec.decode(&encoded)?;
-                            if !self.is_kv_entry_authorized(
-                                namespace,
-                                key,
-                                &value,
-                                lilia_core::security::PolicyAction::Select,
-                            ) {
-                                return Ok(None);
-                            }
-                            Ok(Some(KvEntry {
+                            Ok(self.readable_kv(KvEntry {
                                 namespace: namespace.to_owned(),
                                 key: key.to_vec(),
-                                value,
+                                value: self.codec.decode(&encoded)?,
                                 version: seq.max(1),
                                 expires_at_ms,
                             }))
@@ -137,21 +111,7 @@ impl Database {
             } else {
                 Some(stmt.column_int64(2))
             };
-            let value = if lilia_core::cas::is_kv_pointer(raw_val) {
-                if let Some((_, hash, _)) = lilia_core::cas::decode_kv_pointer(raw_val) {
-                    self.cas.get(&hash)?.ok_or_else(|| {
-                        lilia_core::LiliaError::new(
-                            lilia_core::ErrorCode::Storage,
-                            format!("missing CAS blob file for hash {hash}"),
-                            false,
-                        )
-                    })?
-                } else {
-                    self.codec.decode(raw_val)?
-                }
-            } else {
-                self.codec.decode(raw_val)?
-            };
+            let value = self.decode_stored_kv_value(raw_val)?;
             let e = Arc::new(KvEntry {
                 namespace: namespace.to_owned(),
                 key: key.to_vec(),
@@ -167,20 +127,37 @@ impl Database {
         stmt.reset()?;
 
         if let Some(ref prefetcher) = self.prefetcher {
-            prefetcher.on_access(lilia_core::AccessTarget::kv(namespace, key));
+            prefetcher.on_access(&lilia_core::AccessTarget::kv(namespace, key));
         }
 
-        if let Some(ref e) = entry {
-            if !self.is_kv_entry_authorized(
-                namespace,
-                &e.key,
-                &e.value,
-                lilia_core::security::PolicyAction::Select,
-            ) {
-                return Ok(None);
+        Ok(entry.and_then(|e| self.readable_kv(e)))
+    }
+
+    /// Returns `entry` when the active security context may read it.
+    fn readable_kv(&self, entry: KvEntry) -> Option<KvEntry> {
+        self.is_kv_entry_authorized(
+            &entry.namespace,
+            &entry.key,
+            &entry.value,
+            lilia_core::security::PolicyAction::Select,
+        )
+        .then_some(entry)
+    }
+
+    /// Decodes a stored KV value, following content-addressed blob pointers.
+    fn decode_stored_kv_value(&self, raw_val: &[u8]) -> Result<Vec<u8>> {
+        if lilia_core::cas::is_kv_pointer(raw_val) {
+            if let Some((_, hash, _)) = lilia_core::cas::decode_kv_pointer(raw_val) {
+                return self.cas.get(&hash)?.ok_or_else(|| {
+                    lilia_core::LiliaError::new(
+                        lilia_core::ErrorCode::Storage,
+                        format!("missing CAS blob file for hash {hash}"),
+                        false,
+                    )
+                });
             }
         }
-        Ok(entry)
+        self.codec.decode(raw_val)
     }
 
     #[allow(clippy::too_many_lines)] // one sequential procedure over shared state; splitting it would only thread that state through helpers
@@ -412,12 +389,7 @@ impl Database {
     }
 
     /// Read an archived typed struct directly from KV storage with 0 nanoseconds deserialization.
-    pub fn with_archived_kv<T, R, F>(
-        &self,
-        namespace: &str,
-        key: &[u8],
-        f: F,
-    ) -> Result<Option<R>>
+    pub fn with_archived_kv<T, R, F>(&self, namespace: &str, key: &[u8], f: F) -> Result<Option<R>>
     where
         T: rkyv::Archive,
         T::Archived: for<'a> rkyv::bytecheck::CheckBytes<

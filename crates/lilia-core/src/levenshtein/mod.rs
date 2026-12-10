@@ -112,7 +112,7 @@ mod tests {
 
         let auto = LevenshteinAutomaton::for_prefix("croisant", 1);
 
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let suggestions = trie.search_automaton(&auto, 5);
         let elapsed = start.elapsed();
 

@@ -100,18 +100,14 @@ pub(crate) fn apply_bitemporal_put(
 
     let mut overlapping = Vec::new();
     while stmt.step()? {
-        let v_from = stmt.column_int64(0);
-        let v_to = stmt.column_int64(1);
-        let t_from = stmt.column_int64(2);
-        let t_to = stmt.column_int64(3);
         let enc = stmt.column_text(4).to_string();
         let ver = parse_version(stmt.column_int64(5))?;
         let dec_val = decode_json_value(&enc, codec).unwrap_or(serde_json::Value::Null);
         overlapping.push(StoredSlice {
-            vt_from: v_from,
-            vt_to: v_to,
-            tt_from: t_from,
-            tt_to: t_to,
+            vt_from: stmt.column_int64(0),
+            vt_to: stmt.column_int64(1),
+            tt_from: stmt.column_int64(2),
+            tt_to: stmt.column_int64(3),
             value_encoded: enc,
             value: dec_val,
             version: ver,
@@ -169,7 +165,7 @@ pub(crate) fn apply_bitemporal_put(
 
     // 4. Temporal Coalescing:
     // Check left neighbor right before the first slice to insert
-    let min_vt = slices_to_insert.first().map(|s| s.0).unwrap_or(vt_from);
+    let min_vt = slices_to_insert.first().map_or(vt_from, |s| s.0);
     let mut left_neighbor_opt = None;
     {
         let mut left_stmt = tx.prepare(
@@ -195,7 +191,7 @@ pub(crate) fn apply_bitemporal_put(
     }
 
     // Check right neighbor right after the last slice to insert
-    let max_vt = slices_to_insert.last().map(|s| s.1).unwrap_or(vt_to);
+    let max_vt = slices_to_insert.last().map_or(vt_to, |s| s.1);
     let mut right_neighbor_opt = None;
     {
         let mut right_stmt = tx.prepare(
@@ -348,17 +344,13 @@ pub(crate) fn apply_bitemporal_delete(
 
             let mut overlapping = Vec::new();
             while stmt.step()? {
-                let v_from = stmt.column_int64(0);
-                let v_to = stmt.column_int64(1);
-                let t_from = stmt.column_int64(2);
-                let t_to = stmt.column_int64(3);
                 let enc = stmt.column_text(4).to_string();
                 let ver = parse_version(stmt.column_int64(5))?;
                 overlapping.push(StoredSlice {
-                    vt_from: v_from,
-                    vt_to: v_to,
-                    tt_from: t_from,
-                    tt_to: t_to,
+                    vt_from: stmt.column_int64(0),
+                    vt_to: stmt.column_int64(1),
+                    tt_from: stmt.column_int64(2),
+                    tt_to: stmt.column_int64(3),
                     value_encoded: enc,
                     value: serde_json::Value::Null,
                     version: ver,
@@ -508,7 +500,7 @@ impl<'a> BitemporalStore<'a> {
         // Fast path: L1 Cache Hit (0.00 ms)
         if let Some(cached) = self.db.cache.get_bitemporal(space, id, tt, vt) {
             if let Some(ref prefetcher) = self.db.prefetcher {
-                prefetcher.on_access(lilia_core::AccessTarget::bitemporal(space, id));
+                prefetcher.on_access(&lilia_core::AccessTarget::bitemporal(space, id));
             }
             return Ok(Some((*cached).clone()));
         }
@@ -528,10 +520,6 @@ impl<'a> BitemporalStore<'a> {
         stmt.bind_int64(4, vt)?;
 
         let entry_opt = if stmt.step()? {
-            let v_from = stmt.column_int64(0);
-            let v_to = stmt.column_int64(1);
-            let t_from = stmt.column_int64(2);
-            let t_to = stmt.column_int64(3);
             let enc = stmt.column_text(4);
             let ver = parse_version(stmt.column_int64(5))?;
             let val = decode_json_value(enc, self.db.codec.as_ref())?;
@@ -539,10 +527,10 @@ impl<'a> BitemporalStore<'a> {
             let entry = Arc::new(BitemporalEntry {
                 space: space.to_string(),
                 id: id.to_string(),
-                vt_from: v_from,
-                vt_to: v_to,
-                tt_from: t_from,
-                tt_to: t_to,
+                vt_from: stmt.column_int64(0),
+                vt_to: stmt.column_int64(1),
+                tt_from: stmt.column_int64(2),
+                tt_to: stmt.column_int64(3),
                 value: val,
                 version: ver,
             });
@@ -555,7 +543,7 @@ impl<'a> BitemporalStore<'a> {
         };
 
         if let Some(ref prefetcher) = self.db.prefetcher {
-            prefetcher.on_access(lilia_core::AccessTarget::bitemporal(space, id));
+            prefetcher.on_access(&lilia_core::AccessTarget::bitemporal(space, id));
         }
 
         Ok(entry_opt)
@@ -588,10 +576,6 @@ impl<'a> BitemporalStore<'a> {
 
         let mut timeline = Vec::new();
         while stmt.step()? {
-            let v_from = stmt.column_int64(0);
-            let v_to = stmt.column_int64(1);
-            let t_from = stmt.column_int64(2);
-            let t_to = stmt.column_int64(3);
             let enc = stmt.column_text(4);
             let ver = parse_version(stmt.column_int64(5))?;
             let val = decode_json_value(enc, self.db.codec.as_ref())?;
@@ -599,10 +583,10 @@ impl<'a> BitemporalStore<'a> {
             timeline.push(BitemporalEntry {
                 space: space.to_string(),
                 id: id.to_string(),
-                vt_from: v_from,
-                vt_to: v_to,
-                tt_from: t_from,
-                tt_to: t_to,
+                vt_from: stmt.column_int64(0),
+                vt_to: stmt.column_int64(1),
+                tt_from: stmt.column_int64(2),
+                tt_to: stmt.column_int64(3),
                 value: val,
                 version: ver,
             });
@@ -629,10 +613,6 @@ impl<'a> BitemporalStore<'a> {
 
         let mut hist = Vec::new();
         while stmt.step()? {
-            let v_from = stmt.column_int64(0);
-            let v_to = stmt.column_int64(1);
-            let t_from = stmt.column_int64(2);
-            let t_to = stmt.column_int64(3);
             let enc = stmt.column_text(4);
             let ver = parse_version(stmt.column_int64(5))?;
             let val = decode_json_value(enc, self.db.codec.as_ref())?;
@@ -640,10 +620,10 @@ impl<'a> BitemporalStore<'a> {
             hist.push(BitemporalEntry {
                 space: space.to_string(),
                 id: id.to_string(),
-                vt_from: v_from,
-                vt_to: v_to,
-                tt_from: t_from,
-                tt_to: t_to,
+                vt_from: stmt.column_int64(0),
+                vt_to: stmt.column_int64(1),
+                tt_from: stmt.column_int64(2),
+                tt_to: stmt.column_int64(3),
                 value: val,
                 version: ver,
             });

@@ -1,5 +1,5 @@
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use lilia_core::{BranchDiff, Result};
 use lilia_sqlite_native::{BranchVfsState, NativeSession};
@@ -26,7 +26,7 @@ impl std::fmt::Debug for Branch {
             .field("created_at_ms", &self.created_at_ms)
             .field("dirty_pages", &self.cow_state.dirty_page_count())
             .field("memory_bytes", &self.cow_state.memory_bytes())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -64,8 +64,11 @@ impl Branch {
     }
 
     /// Generate the binary changeset recording all mutations made in this branch.
+    ///
+    /// # Errors
+    /// Returns the SQLite session error if the changeset cannot be generated.
     pub fn changeset(&self) -> Result<Vec<u8>> {
-        let lock = self.session.lock().unwrap();
+        let lock = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ref sess) = *lock {
             sess.changeset()
         } else {
@@ -74,8 +77,11 @@ impl Branch {
     }
 
     /// Generate the compact patchset recording all primary keys and modified column values.
+    ///
+    /// # Errors
+    /// Returns the SQLite session error if the patchset cannot be generated.
     pub fn patchset(&self) -> Result<Vec<u8>> {
-        let lock = self.session.lock().unwrap();
+        let lock = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ref sess) = *lock {
             sess.patchset()
         } else {
@@ -84,6 +90,9 @@ impl Branch {
     }
 
     /// Compute summary statistics of changes made in this branch.
+    ///
+    /// # Errors
+    /// Returns the SQLite session error if the branch changeset cannot be generated.
     pub fn diff(&self) -> Result<BranchDiff> {
         let _ = self.changeset()?;
         Ok(BranchDiff {
@@ -96,7 +105,12 @@ impl Branch {
 
 impl Drop for Branch {
     fn drop(&mut self) {
-        drop(self.session.lock().unwrap().take());
+        drop(
+            self.session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
         lilia_sqlite_native::unregister_branch_state(&self.name);
     }
 }

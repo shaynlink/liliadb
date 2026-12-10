@@ -37,12 +37,21 @@ impl ChunkReader for MmapChunkReader {
 
     fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
         let remaining = (self.0.len() as u64).saturating_sub(start);
-        let bytes = self.get_bytes(start, remaining as usize)?;
+        let remaining = usize::try_from(remaining).map_err(|_| {
+            parquet::errors::ParquetError::General(format!(
+                "parquet chunk of {remaining} bytes exceeds addressable memory"
+            ))
+        })?;
+        let bytes = self.get_bytes(start, remaining)?;
         Ok(std::io::Cursor::new(bytes))
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
-        let start_usize = start as usize;
+        let start_usize = usize::try_from(start).map_err(|_| {
+            parquet::errors::ParquetError::General(format!(
+                "parquet chunk offset {start} exceeds addressable memory"
+            ))
+        })?;
         let end_usize = start_usize.saturating_add(length);
         if end_usize > self.0.len() {
             return Err(parquet::errors::ParquetError::General(format!(
@@ -74,6 +83,11 @@ impl std::fmt::Debug for ParquetTableProvider {
 }
 
 impl ParquetTableProvider {
+    /// Memory-maps a Parquet file and reads its schema and row count.
+    ///
+    /// # Errors
+    /// Returns `ErrorCode::NotFound` if the file does not exist, and an error if it
+    /// cannot be mapped or is not valid Parquet.
     pub fn open(path: impl AsRef<Path>, table_name: &str, options: ParquetOptions) -> Result<Self> {
         let path = path.as_ref();
         let file = File::open(path).map_err(|e| {
@@ -113,7 +127,7 @@ impl ParquetTableProvider {
             })?;
 
         let schema = builder.schema().clone();
-        let num_rows = builder.metadata().file_metadata().num_rows() as usize;
+        let num_rows = usize::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(0);
         let ddl = build_sqlite_ddl(table_name, &schema);
 
         Ok(Self {
@@ -137,8 +151,8 @@ impl VirtualTableProvider for ParquetTableProvider {
             idx_num: 0,
             idx_str: None,
             constraint_usage: Vec::new(),
-            estimated_cost: (self.num_rows as f64) * 0.05,
-            estimated_rows: self.num_rows as i64,
+            estimated_cost: lilia_core::numeric::approx_f64_usize(self.num_rows) * 0.05,
+            estimated_rows: i64::try_from(self.num_rows).unwrap_or(i64::MAX),
             unique_scan: false,
         }
     }

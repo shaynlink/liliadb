@@ -29,8 +29,7 @@ use serde::{Deserialize, Serialize};
 
 /// Payload representing a document update or deletion transferred during P2P sync.
 #[derive(
-    Debug, Clone, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug, Clone, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct P2pDocumentPayload {
@@ -51,8 +50,17 @@ pub struct P2pDocumentPayload {
 
 /// Statistics reported after applying incoming P2P changesets.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct P2pApplyStats {
@@ -66,8 +74,15 @@ pub struct P2pApplyStats {
 
 /// Summary of an end-to-end P2P reconciliation execution.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct ReconciliationSummary {
@@ -89,8 +104,17 @@ pub struct ReconciliationSummary {
 
 /// A composite 128-bit item representation combining document/record identity and state fingerprint.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize,
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
 )]
 #[rkyv(crate = rkyv)]
 pub struct ReconciliationItem {
@@ -171,7 +195,7 @@ mod tests {
         // Peeling without subtraction will extract item1 and item2 as (sign = +1)
         let diff = ibf.decode().expect("decode ibf");
         assert_eq!(diff.a_minus_b.len(), 2);
-        assert!(diff.b_minus_a.is_empty());
+        assert_eq!(diff.b_minus_a, [] as [u128; 0]);
         assert!(diff.a_minus_b.contains(&item1));
         assert!(diff.a_minus_b.contains(&item2));
 

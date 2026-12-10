@@ -249,7 +249,7 @@ fn test_dataflow_view_subscription() {
     let view = db
         .dataflow()
         .from_collection("items")
-        .aggregate_by("category", |items| items.count())
+        .aggregate_by("category", lilia_storage_sqlite::DataflowAggregator::count)
         .into_view("category_counts")
         .unwrap();
 
@@ -327,7 +327,7 @@ fn test_dataflow_all_aggregations() {
     let count_view = db
         .dataflow()
         .from_collection("scores")
-        .aggregate_by("player", |s| s.count())
+        .aggregate_by("player", lilia_storage_sqlite::DataflowAggregator::count)
         .into_view("player_count")
         .unwrap();
 

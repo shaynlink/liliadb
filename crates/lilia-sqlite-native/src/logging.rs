@@ -46,17 +46,21 @@ pub fn ensure_sqlite_initialized() {
                 std::ptr::null_mut::<c_void>(),
             );
 
-            // Register auto-extensions (series, decimal)
-            let series_ptr = ffi::sqlite3_series_init as *const ();
-            let decimal_ptr = ffi::sqlite3_decimal_init as *const ();
-            ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
-                *const (),
-                unsafe extern "C" fn(),
-            >(series_ptr)));
-            ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
-                *const (),
-                unsafe extern "C" fn(),
-            >(decimal_ptr)));
+            // Register auto-extensions (series, decimal). build.rs only compiles them for
+            // native targets: on wasm32, SQLite comes from sqlite-wasm-rs without them.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let series_ptr = ffi::sqlite3_series_init as *const ();
+                let decimal_ptr = ffi::sqlite3_decimal_init as *const ();
+                ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
+                    *const (),
+                    unsafe extern "C" fn(),
+                >(series_ptr)));
+                ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
+                    *const (),
+                    unsafe extern "C" fn(),
+                >(decimal_ptr)));
+            }
         }
     });
 }

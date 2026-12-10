@@ -105,6 +105,7 @@ impl<'a> ParticipantTable<'a> {
 
     /// Calculate the minimum pinned epoch among all currently live participants.
     /// Returns `fallback_epoch` if no participant is pinning an epoch.
+    #[must_use]
     pub fn min_active_epoch(&self, fallback_epoch: u64) -> u64 {
         let now = now_millis();
         let mut min_epoch = fallback_epoch;
@@ -141,7 +142,7 @@ pub struct ParticipantHandle<'a> {
     pub slot_index: usize,
 }
 
-impl<'a> ParticipantHandle<'a> {
+impl ParticipantHandle<'_> {
     #[inline]
     pub fn pin_epoch(&self, epoch: u64) {
         self.slot.pinned_epoch.store(epoch, Ordering::Release);

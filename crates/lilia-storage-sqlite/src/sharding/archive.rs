@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Instant;
+use web_time::Instant;
 
 use lilia_core::sharding::ShardArchiveResult;
 use lilia_core::{ErrorCode, LiliaError, Result};

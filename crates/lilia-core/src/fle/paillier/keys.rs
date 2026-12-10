@@ -24,7 +24,7 @@ impl PaillierPublicKey {
     #[must_use]
     pub fn new(n: BigUint) -> Self {
         let n_squared = &n * &n;
-        let bit_len = n.bits() as usize;
+        let bit_len = usize::try_from(n.bits()).unwrap_or(usize::MAX);
         Self {
             n,
             n_squared,
@@ -220,16 +220,14 @@ impl PaillierPrivateKey {
         })
     }
 
-    /// Serializes private key as [p_len (4 bytes BE), p bytes, q_len (4 bytes BE), q bytes].
+    /// Serializes private key as [`p_len` (4 bytes BE), p bytes, `q_len` (4 bytes BE), q bytes].
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let p_bytes = self.p.to_bytes_be();
         let q_bytes = self.q.to_bytes_be();
         let mut out = Vec::with_capacity(8 + p_bytes.len() + q_bytes.len());
-        out.extend_from_slice(&(p_bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(&p_bytes);
-        out.extend_from_slice(&(q_bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(&q_bytes);
+        push_length_prefixed(&mut out, &p_bytes);
+        push_length_prefixed(&mut out, &q_bytes);
         out
     }
 
@@ -238,33 +236,9 @@ impl PaillierPrivateKey {
     /// # Errors
     /// Returns `InvalidInput` if byte buffer is malformed.
     pub fn from_bytes(bytes: &[u8], n: &BigUint) -> Result<Self> {
-        if bytes.len() < 8 {
-            return Err(LiliaError::new(
-                ErrorCode::InvalidInput,
-                "buffer too short for Paillier private key",
-                false,
-            ));
-        }
-        let p_len = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        if bytes.len() < 4 + p_len + 4 {
-            return Err(LiliaError::new(
-                ErrorCode::InvalidInput,
-                "malformed private key buffer (p_len)",
-                false,
-            ));
-        }
-        let p = BigUint::from_bytes_be(&bytes[4..4 + p_len]);
-        let offset = 4 + p_len;
-        let q_len = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-        if bytes.len() < offset + 4 + q_len {
-            return Err(LiliaError::new(
-                ErrorCode::InvalidInput,
-                "malformed private key buffer (q_len)",
-                false,
-            ));
-        }
-        let q = BigUint::from_bytes_be(&bytes[offset + 4..offset + 4 + q_len]);
-        Self::from_primes(p, q, n)
+        let (p, rest) = split_length_prefixed(bytes, "p")?;
+        let (q, _) = split_length_prefixed(rest, "q")?;
+        Self::from_primes(BigUint::from_bytes_be(p), BigUint::from_bytes_be(q), n)
     }
 }
 
@@ -358,7 +332,44 @@ pub(crate) fn mod_inverse_biguint(a: &BigUint, m: &BigUint) -> Option<BigUint> {
     }
 }
 
+/// Appends `bytes` preceded by its length as a big-endian `u32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only Paillier prime factors (a few hundred bytes) are encoded this way"
+)]
+fn push_length_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// Splits a big-endian `u32` length-prefixed field off the front of `bytes`.
+fn split_length_prefixed<'a>(bytes: &'a [u8], field: &str) -> Result<(&'a [u8], &'a [u8])> {
+    let malformed = || {
+        LiliaError::new(
+            ErrorCode::InvalidInput,
+            format!("malformed private key buffer ({field}_len)"),
+            false,
+        )
+    };
+    let (len, rest) = bytes.split_first_chunk::<4>().ok_or_else(malformed)?;
+    let len = usize::try_from(u32::from_be_bytes(*len)).map_err(|_| malformed())?;
+    if rest.len() < len {
+        return Err(malformed());
+    }
+    Ok(rest.split_at(len))
+}
+
+/// Odd primes used for trial division before running Miller-Rabin.
+const SMALL_PRIMES: [u32; 25] = [
+    3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97,
+    101,
+];
+
 /// Miller-Rabin primality test with specified number of rounds.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "names follow the textbook notation: n - 1 = d * 2^r, witness a, x = a^d mod n"
+)]
 fn is_probable_prime<R: Rng + ?Sized>(n: &BigUint, rounds: usize, rng: &mut R) -> bool {
     if n <= &BigUint::from(3u32) {
         return n > &BigUint::one();
@@ -368,10 +379,6 @@ fn is_probable_prime<R: Rng + ?Sized>(n: &BigUint, rounds: usize, rng: &mut R) -
     }
 
     // Small prime trial division for speed
-    const SMALL_PRIMES: [u32; 25] = [
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
-        97, 101,
-    ];
     for &p in &SMALL_PRIMES {
         let p_big = BigUint::from(p);
         if n == &p_big {
@@ -437,7 +444,7 @@ pub(crate) fn random_biguint_range<R: Rng + ?Sized>(
         return low.clone();
     }
     let range = high - low;
-    let bits = range.bits() as usize;
+    let bits = usize::try_from(range.bits()).unwrap_or(usize::MAX);
     loop {
         let val = random_biguint_bits(rng, bits);
         if val < range {

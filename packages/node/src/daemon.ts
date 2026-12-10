@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
-import { decode, encode } from "@msgpack/msgpack";
 import {
   LiliaError,
   type BatchOperation,
@@ -58,6 +57,7 @@ import {
 import { checkedVersion, jsonNumbers, readVersion, getUuid } from "./version.js";
 import {
   batchOpToWire,
+  withoutUndefined,
   formatHlcRequired,
   inferVectorDim,
   mapCheckpointStats,
@@ -102,32 +102,52 @@ import {
   toWireTsPolicy,
   vectorToBytes,
 } from "./mappers.js";
-import { makeSubscription } from "./native.js";
+import { loadDaemonCodec, makeSubscription, type DaemonCodec } from "./native.js";
 
 interface WireResponse {
   id: string;
   result: {
     Ok?: unknown;
-    Err?: { message: string; code: string; retryable: boolean; request_id: string | Uint8Array };
+    Err?: { message: string; code: string; retryable: boolean; request_id: string };
   };
 }
 
 type WireRecord = Record<string, unknown>;
-const MSGPACK_ENCODE_OPTS = { useBigInt64: true, ignoreUndefined: true } as const;
+
+/** Splits a socket byte stream into the payloads of its big-endian length-prefixed frames. */
+class FrameReader {
+  private buffer: Buffer = Buffer.alloc(0);
+
+  push(chunk: Buffer): Buffer[] {
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+    const payloads: Buffer[] = [];
+    while (this.buffer.length >= 4) {
+      const length = this.buffer.readUInt32BE(0);
+      if (this.buffer.length < 4 + length) break;
+      payloads.push(this.buffer.subarray(4, 4 + length));
+      this.buffer = this.buffer.subarray(4 + length);
+    }
+    return payloads;
+  }
+}
 
 export class DaemonClient {
   private activeSocket?: Socket;
-  private socketBuffer = Buffer.alloc(0);
   private readonly pendingCalls = new Map<string, PromiseWithResolvers<WireResponse>>();
   private readonly streamSockets = new Set<Socket>();
   private connecting?: PromiseWithResolvers<Socket>;
 
-  private constructor(private readonly endpoint: string, private readonly token: string) {}
+  private constructor(
+    private readonly endpoint: string,
+    private readonly token: string,
+    private readonly codec: DaemonCodec
+  ) {}
 
   static async open(endpoint: string, tokenFile: string, options?: { signal?: AbortSignal }): Promise<DaemonClient> {
     options?.signal?.throwIfAborted();
+    const codec = loadDaemonCodec();
     const token = (await readFile(tokenFile, "utf8")).trim();
-    const client = new DaemonClient(endpoint, token);
+    const client = new DaemonClient(endpoint, token, codec);
     await client.call({ type: "handshake", major: 1, minor: 1 }, options?.signal);
     return client;
   }
@@ -264,7 +284,7 @@ export class DaemonClient {
   // Batch & SQL
   async batch(operations: readonly BatchOperation[], signal?: AbortSignal): Promise<MutationResult[]> {
     const result = (await this.call(
-      { type: "batch", operations: operations.map((op) => batchOpToWire(op, "msgpack-daemon")) },
+      { type: "batch", operations: operations.map(batchOpToWire) },
       signal
     )) as unknown[];
     return mapMutationResults(result ?? []);
@@ -741,17 +761,20 @@ export class DaemonClient {
   ): Promise<WatchSubscription> {
     options?.signal?.throwIfAborted();
     const socket = await this.openStreamSocket({ type: "subscribe", namespace }, options?.signal);
-    let buffer = Buffer.alloc(0);
+    const frames = new FrameReader();
 
     socket.on("data", (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4) {
-        const length = buffer.readUInt32BE(0);
-        if (buffer.length < 4 + length) break;
-        const frameData = buffer.subarray(4, 4 + length);
-        buffer = buffer.subarray(4 + length);
+      for (const frame of frames.push(chunk)) {
+        let wire: WireResponse;
         try {
-          const wire = decode(frameData, { useBigInt64: true }) as WireResponse;
+          wire = this.decodeResponse(frame);
+        } catch {
+          // The stream cannot be re-framed after an invalid frame: end the subscription.
+          this.streamSockets.delete(socket);
+          socket.destroy();
+          return;
+        }
+        try {
           if (wire.result.Err) break;
           const rawVal = wire.result.Ok as WireRecord | undefined;
           if (rawVal && typeof rawVal === "object") {
@@ -783,7 +806,7 @@ export class DaemonClient {
     let settled = false;
     let acked = false;
     let initialReceived = false;
-    let buffer = Buffer.alloc(0);
+    const frames = new FrameReader();
 
     const fail = (err: unknown) => {
       if (!settled) {
@@ -801,17 +824,11 @@ export class DaemonClient {
     socket.once("close", () => fail(new Error("liveQuery stream closed before initialization")));
 
     socket.on("data", (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4) {
-        const length = buffer.readUInt32BE(0);
-        if (buffer.length < 4 + length) break;
-        const frameData = buffer.subarray(4, 4 + length);
-        buffer = buffer.subarray(4 + length);
+      for (const frame of frames.push(chunk)) {
         try {
-          const wire = decode(frameData, { useBigInt64: true }) as WireResponse;
+          const wire = this.decodeResponse(frame);
           if (wire.result.Err) {
-            const error = wire.result.Err;
-            fail(new LiliaError({ ...error, request_id: uuidString(error.request_id) }));
+            fail(new LiliaError(wire.result.Err));
             break;
           }
           const rawVal = wire.result.Ok as WireRecord | undefined;
@@ -916,11 +933,23 @@ export class DaemonClient {
     this.streamSockets.add(socket);
     socket.once("close", () => this.streamSockets.delete(socket));
 
-    const payload = encode({ id: getUuid(), token: this.token, operation }, MSGPACK_ENCODE_OPTS);
-    const header = Buffer.allocUnsafe(4);
-    header.writeUInt32BE(payload.byteLength);
-    socket.write(Buffer.concat([header, Buffer.from(payload)]));
+    socket.write(this.encodeRequest({ id: getUuid(), operation }));
     return socket;
+  }
+
+  private encodeRequest(fields: { id: string; operation: WireRecord; deadline_ms?: number }): Buffer {
+    return this.codec.encodeDaemonRequest(withoutUndefined({ ...fields, token: this.token }));
+  }
+
+  private decodeResponse(payload: Buffer): WireResponse {
+    return this.codec.decodeDaemonResponse(payload) as WireResponse;
+  }
+
+  private failPendingCalls(error: unknown): void {
+    for (const [id, pending] of this.pendingCalls.entries()) {
+      this.pendingCalls.delete(id);
+      pending.reject(error);
+    }
   }
 
   private async getSocket(): Promise<Socket> {
@@ -933,9 +962,9 @@ export class DaemonClient {
     this.connecting = resolvers;
 
     const socket = connect(this.endpoint);
+    const frames = new FrameReader();
     socket.once("connect", () => {
       this.activeSocket = socket;
-      this.socketBuffer = Buffer.alloc(0);
       this.connecting = undefined;
       resolvers.resolve(socket);
     });
@@ -944,32 +973,29 @@ export class DaemonClient {
       resolvers.reject(err);
     });
     socket.on("data", (chunk: Buffer) => {
-      this.socketBuffer = Buffer.concat([this.socketBuffer, chunk]);
-      while (this.socketBuffer.length >= 4) {
-        const length = this.socketBuffer.readUInt32BE(0);
-        if (this.socketBuffer.length < 4 + length) {
-          break;
-        }
-        const frameData = this.socketBuffer.subarray(4, 4 + length);
-        this.socketBuffer = this.socketBuffer.subarray(4 + length);
+      for (const frame of frames.push(chunk)) {
+        let wire: WireResponse;
         try {
-          const wire = decode(frameData, { useBigInt64: true }) as WireResponse;
-          const handler = this.pendingCalls.get(wire.id);
-          if (handler) {
-            this.pendingCalls.delete(wire.id);
-            handler.resolve(wire);
-          }
-        } catch {}
+          wire = this.decodeResponse(frame);
+        } catch (error) {
+          // A frame that fails validation leaves the stream unframed: drop the
+          // connection and report the decoding error to every caller waiting on it.
+          this.failPendingCalls(error);
+          socket.destroy();
+          return;
+        }
+        const handler = this.pendingCalls.get(wire.id);
+        if (handler) {
+          this.pendingCalls.delete(wire.id);
+          handler.resolve(wire);
+        }
       }
     });
     socket.on("close", () => {
       if (this.activeSocket === socket) {
         this.activeSocket = undefined;
       }
-      for (const [id, pending] of this.pendingCalls.entries()) {
-        this.pendingCalls.delete(id);
-        pending.reject(new Error("socket closed unexpectedly"));
-      }
+      this.failPendingCalls(new Error("socket closed unexpectedly"));
     });
 
     return resolvers.promise;
@@ -981,9 +1007,7 @@ export class DaemonClient {
     signal?.throwIfAborted();
 
     const id = getUuid();
-    const payload = encode({ id, token: this.token, deadline_ms: 5_000, operation }, MSGPACK_ENCODE_OPTS);
-    const header = Buffer.allocUnsafe(4);
-    header.writeUInt32BE(payload.byteLength);
+    const frame = this.encodeRequest({ id, deadline_ms: 5_000, operation });
 
     const resolvers = Promise.withResolvers<WireResponse>();
     this.pendingCalls.set(id, resolvers);
@@ -997,7 +1021,7 @@ export class DaemonClient {
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    socket.write(Buffer.concat([header, Buffer.from(payload)]), (err) => {
+    socket.write(frame, (err) => {
       if (err) {
         this.pendingCalls.delete(id);
         if (signal && onAbort) signal.removeEventListener("abort", onAbort);
@@ -1013,18 +1037,10 @@ export class DaemonClient {
     }
 
     if (response.result.Err) {
-      const error = response.result.Err;
-      throw new LiliaError({ ...error, request_id: uuidString(error.request_id) });
+      throw new LiliaError(response.result.Err);
     }
     return unwrapValue(response.result.Ok);
   }
-}
-
-function uuidString(value: string | Uint8Array): string {
-  if (typeof value === "string") return value;
-  if (!(value instanceof Uint8Array) || value.length !== 16) throw new Error("invalid daemon error request ID");
-  const hex = Array.from(value, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function unwrapValue(value: unknown): unknown {

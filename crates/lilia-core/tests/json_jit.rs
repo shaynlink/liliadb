@@ -6,8 +6,8 @@ use serde_json::json;
 #[test]
 fn test_jit_numeric_comparisons() {
     let expr = parse_expr("$.age >= 18").unwrap();
-    let compiler = JitCompiler::new().expect("JIT compiler creation");
-    let compiled = compiler.compile(&expr).expect("compile expression");
+    let jit = JitCompiler::new().expect("JIT compiler creation");
+    let compiled = jit.compile(&expr).expect("compile expression");
 
     let doc_adult = BinaryDoc::from_json_value(&json!({ "age": 20 })).unwrap();
     let doc_exact = BinaryDoc::from_json_value(&json!({ "age": 18 })).unwrap();
@@ -24,8 +24,8 @@ fn test_jit_numeric_comparisons() {
 fn test_jit_arithmetic_predicate() {
     // (price * 1.2 > 50.0) AND (status == 'paid')
     let expr = parse_expr("($.price * 1.2 > 50.0) AND ($.status == 'paid')").unwrap();
-    let compiler = JitCompiler::new().expect("JIT compiler creation");
-    let compiled = compiler.compile(&expr).expect("compile expression");
+    let jit = JitCompiler::new().expect("JIT compiler creation");
+    let compiled = jit.compile(&expr).expect("compile expression");
 
     // price = 50.0 => 50.0 * 1.2 = 60.0 > 50.0, paid => true
     let doc1 = BinaryDoc::from_json_value(&json!({ "price": 50.0, "status": "paid" })).unwrap();
@@ -75,7 +75,7 @@ fn test_jit_null_checks() {
 
     let doc_without_del = BinaryDoc::from_json_value(&json!({ "id": 1, "token": "xyz" })).unwrap();
     let doc_with_del =
-        BinaryDoc::from_json_value(&json!({ "id": 2, "deleted_at": 1700000 })).unwrap();
+        BinaryDoc::from_json_value(&json!({ "id": 2, "deleted_at": 1_700_000 })).unwrap();
 
     assert!(comp_null.eval(&doc_without_del));
     assert!(!comp_null.eval(&doc_with_del));
@@ -113,7 +113,7 @@ fn test_jit_batch_vectorized_scan() {
     let mut expected_matches = Vec::new();
 
     for i in 0..100 {
-        let val = i as f64;
+        let val = lilia_core::numeric::approx_f64_usize(i);
         let status = if i % 2 == 0 { "ok" } else { "pending" };
         let doc = BinaryDoc::from_json_value(&json!({
             "id": i,
@@ -134,7 +134,7 @@ fn test_jit_batch_vectorized_scan() {
     assert_eq!(batch_matches, expected_matches);
 
     // Also test eval_batch_bytes
-    let byte_slices: Vec<&[u8]> = docs.iter().map(|d| d.as_bytes()).collect();
+    let byte_slices: Vec<&[u8]> = docs.iter().map(lilia_core::BinaryDoc::as_bytes).collect();
     let mut bytes_matches = Vec::new();
     compiled.eval_batch_bytes(&byte_slices, &mut bytes_matches);
     assert_eq!(bytes_matches, expected_matches);
@@ -171,7 +171,7 @@ fn test_jit_parity_with_interpreter_fuzz() {
     let booleans = [true, false];
 
     for i in 0..500 {
-        let score = (i as f64) * 0.4;
+        let score = lilia_core::numeric::approx_f64_usize(i) * 0.4;
         let cat = categories[i % categories.len()];
         let verified = booleans[i % booleans.len()];
 

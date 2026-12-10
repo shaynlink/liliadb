@@ -4,6 +4,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario test: one linear story, clearer unsplit"
+)]
 fn test_user_scenario_promo_noel() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("store.lilia");
@@ -213,7 +217,7 @@ fn test_ai_agent_dreaming_multi_branch_simulation() {
         let branch = db.branch(&branch_name).unwrap();
 
         // Each scenario simulates different market shocks
-        let shock = 1.0 + (i as f64 - 5.0) * 0.05; // 0.75 to 1.20
+        let shock = 1.0 + (f64::from(i) - 5.0) * 0.05; // 0.75 to 1.20
         branch
             .json()
             .update_all("market", doc! { "$mul": { "price": shock } })

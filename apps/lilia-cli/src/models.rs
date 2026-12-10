@@ -70,14 +70,14 @@ pub(crate) fn execute(
         let bytes = fs::read(proof)?;
         let bundle: lilia_zk::ZkProofBundle = serde_json::from_slice(&bytes)?;
 
-        let custom_vk = if let Some(vk_path) = vk {
+        let verifying_key_path = if let Some(vk_path) = vk {
             let vk_bytes = fs::read(vk_path)?;
             Some(lilia_zk::deserialize_vk(&vk_bytes)?)
         } else {
             None
         };
 
-        let report = lilia_zk::ZkVerifier::verify(&bundle, custom_vk.as_ref())?;
+        let report = lilia_zk::ZkVerifier::verify(&bundle, verifying_key_path.as_ref())?;
         return Ok(serde_json::to_value(report)?);
     }
 
@@ -522,7 +522,7 @@ fn zk_model(database: &Database, command: ZkCommand) -> anyhow::Result<Value> {
             }
             let statement = statement_builder.build();
 
-            let custom_pk = if let Some(pk_path) = pk {
+            let proving_key_path = if let Some(pk_path) = pk {
                 let bytes = fs::read(pk_path)?;
                 Some(lilia_zk::deserialize_pk(&bytes)?)
             } else {
@@ -530,21 +530,21 @@ fn zk_model(database: &Database, command: ZkCommand) -> anyhow::Result<Value> {
             };
 
             let bundle =
-                collection.zk_prove(&id, &statement, salt.as_deref(), custom_pk.as_ref())?;
+                collection.zk_prove(&id, &statement, salt.as_deref(), proving_key_path.as_ref())?;
             Ok(serde_json::to_value(bundle)?)
         }
         ZkCommand::Verify { proof, vk } => {
             let bytes = fs::read(&proof)?;
             let bundle: lilia_zk::ZkProofBundle = serde_json::from_slice(&bytes)?;
 
-            let custom_vk = if let Some(vk_path) = vk {
+            let verifying_key_path = if let Some(vk_path) = vk {
                 let vk_bytes = fs::read(vk_path)?;
                 Some(lilia_zk::deserialize_vk(&vk_bytes)?)
             } else {
                 None
             };
 
-            let report = lilia_zk::ZkVerifier::verify(&bundle, custom_vk.as_ref())?;
+            let report = lilia_zk::ZkVerifier::verify(&bundle, verifying_key_path.as_ref())?;
             Ok(serde_json::to_value(report)?)
         }
     }
@@ -952,137 +952,146 @@ fn hybrid(database: &Database, command: HybridCommand) -> anyhow::Result<Value> 
 }
 
 fn crdt(database: &Database, command: CrdtCommand) -> anyhow::Result<Value> {
-    let mutate =
-        |operation| Ok::<_, anyhow::Error>(serde_json::to_value(database.batch(&[operation])?)?);
     match command {
-        // ── PN-Counter ──────────────────────────────────────────────────────────
-        CrdtCommand::Counter {
-            command: CrdtCounterCommand::Get { space, id },
-        } => {
+        CrdtCommand::Counter { command } => crdt_counter(database, command),
+        CrdtCommand::Set { command } => crdt_set(database, command),
+        CrdtCommand::Json { command } => crdt_json(database, command),
+    }
+}
+
+/// Applies one CRDT batch operation and returns its mutation results.
+fn crdt_mutate(
+    database: &Database,
+    operation: lilia_core::BatchOperation,
+) -> anyhow::Result<Value> {
+    Ok(serde_json::to_value(database.batch(&[operation])?)?)
+}
+
+fn crdt_counter(database: &Database, command: CrdtCounterCommand) -> anyhow::Result<Value> {
+    match command {
+        CrdtCounterCommand::Get { space, id } => {
             let value = database.crdt().counter(&space, &id).get()?;
             Ok(json!({ "ok": true, "space": space, "id": id, "value": value }))
         }
-        CrdtCommand::Counter {
-            command:
-                CrdtCounterCommand::Inc {
-                    space,
-                    id,
-                    actor_id,
-                    amount,
-                },
-        } => mutate(lilia_core::BatchOperation::CrdtPnCounterIncrement {
+        CrdtCounterCommand::Inc {
             space,
             id,
             actor_id,
             amount,
-        }),
-        CrdtCommand::Counter {
-            command:
-                CrdtCounterCommand::Dec {
-                    space,
-                    id,
-                    actor_id,
-                    amount,
-                },
-        } => mutate(lilia_core::BatchOperation::CrdtPnCounterDecrement {
+        } => crdt_mutate(
+            database,
+            lilia_core::BatchOperation::CrdtPnCounterIncrement {
+                space,
+                id,
+                actor_id,
+                amount,
+            },
+        ),
+        CrdtCounterCommand::Dec {
             space,
             id,
             actor_id,
             amount,
-        }),
+        } => crdt_mutate(
+            database,
+            lilia_core::BatchOperation::CrdtPnCounterDecrement {
+                space,
+                id,
+                actor_id,
+                amount,
+            },
+        ),
+    }
+}
 
-        // ── OR-Set ──────────────────────────────────────────────────────────────
-        CrdtCommand::Set {
-            command: CrdtSetCommand::Get { space, id },
-        } => {
+fn crdt_set(database: &Database, command: CrdtSetCommand) -> anyhow::Result<Value> {
+    match command {
+        CrdtSetCommand::Get { space, id } => {
             let elements = database.crdt().set(&space, &id).read()?;
             Ok(json!({ "ok": true, "space": space, "id": id, "elements": elements }))
         }
-        CrdtCommand::Set {
-            command: CrdtSetCommand::Contains { space, id, element },
-        } => {
+        CrdtSetCommand::Contains { space, id, element } => {
             let contains = database.crdt().set(&space, &id).contains(&element)?;
             Ok(
                 json!({ "ok": true, "space": space, "id": id, "element": element, "contains": contains }),
             )
         }
-        CrdtCommand::Set {
-            command:
-                CrdtSetCommand::Add {
-                    space,
-                    id,
-                    actor_id,
-                    element,
-                },
-        } => mutate(lilia_core::BatchOperation::CrdtOrSetAdd {
+        CrdtSetCommand::Add {
             space,
             id,
             actor_id,
             element,
-        }),
-        CrdtCommand::Set {
-            command: CrdtSetCommand::Remove { space, id, element },
-        } => mutate(lilia_core::BatchOperation::CrdtOrSetRemove {
+        } => crdt_mutate(
+            database,
+            lilia_core::BatchOperation::CrdtOrSetAdd {
+                space,
+                id,
+                actor_id,
+                element,
+            },
+        ),
+        CrdtSetCommand::Remove { space, id, element } => crdt_mutate(
+            database,
+            lilia_core::BatchOperation::CrdtOrSetRemove {
+                space,
+                id,
+                element,
+                timestamp_ms: None,
+            },
+        ),
+        CrdtSetCommand::Prune {
             space,
             id,
-            element,
-            timestamp_ms: None,
-        }),
-        CrdtCommand::Set {
-            command:
-                CrdtSetCommand::Prune {
-                    space,
-                    id,
-                    cutoff_ms,
-                },
+            cutoff_ms,
         } => {
             database.crdt().set(&space, &id).prune(cutoff_ms)?;
             Ok(json!({ "ok": true, "space": space, "id": id, "pruned_before_ms": cutoff_ms }))
         }
+    }
+}
 
-        // ── LWW-JSON Document ───────────────────────────────────────────────────
-        CrdtCommand::Json {
-            command: CrdtJsonCommand::Get { space, id },
-        } => {
+fn crdt_json(database: &Database, command: CrdtJsonCommand) -> anyhow::Result<Value> {
+    match command {
+        CrdtJsonCommand::Get { space, id } => {
             let doc = database.crdt().doc(&space, &id).get()?;
             Ok(json!({ "ok": true, "space": space, "id": id, "document": doc }))
         }
-        CrdtCommand::Json {
-            command:
-                CrdtJsonCommand::SetField {
-                    space,
-                    id,
-                    actor_id,
-                    path,
-                    value,
-                },
-        } => {
-            let json_value: serde_json::Value = serde_json::from_str(&value)
-                .map_err(|e| anyhow::anyhow!("invalid JSON value: {e}"))?;
-            mutate(lilia_core::BatchOperation::CrdtJsonSetField {
-                space,
-                id,
-                actor_id,
-                path,
-                value: json_value,
-                timestamp_ms: None,
-            })
-        }
-        CrdtCommand::Json {
-            command:
-                CrdtJsonCommand::DeleteField {
-                    space,
-                    id,
-                    actor_id,
-                    path,
-                },
-        } => mutate(lilia_core::BatchOperation::CrdtJsonDeleteField {
+        CrdtJsonCommand::SetField {
             space,
             id,
             actor_id,
             path,
-            timestamp_ms: None,
-        }),
+            value,
+        } => {
+            let json_value: serde_json::Value = serde_json::from_str(&value)
+                .map_err(|e| anyhow::anyhow!("invalid JSON value: {e}"))?;
+            crdt_mutate(
+                database,
+                lilia_core::BatchOperation::CrdtJsonSetField {
+                    space,
+                    id,
+                    actor_id,
+                    path,
+                    value: json_value,
+                    timestamp_ms: None,
+                },
+            )
+        }
+        CrdtJsonCommand::DeleteField {
+            space,
+            id,
+            actor_id,
+            path,
+        } => crdt_mutate(
+            database,
+            lilia_core::BatchOperation::CrdtJsonDeleteField {
+                space,
+                id,
+                actor_id,
+                path,
+                timestamp_ms: None,
+            },
+        ),
     }
 }
 
@@ -2080,6 +2089,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end scenario test: one linear story, clearer unsplit"
+    )]
     fn test_zk_cli_workflow() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("cli_zk.lilia");
@@ -2154,14 +2167,14 @@ mod tests {
         assert_eq!(verify_res["zero_knowledge"], true);
 
         // 6. Test setup of custom keys and proving/verifying with them
-        let custom_pk = dir.path().join("custom.pk");
-        let custom_vk = dir.path().join("custom.vk");
+        let proving_key_path = dir.path().join("custom.pk");
+        let verifying_key_path = dir.path().join("custom.vk");
         let setup_res = execute(
             Command::Zk {
                 command: ZkCommand::Setup {
                     template: "solde_age".into(),
-                    out_pk: custom_pk.clone(),
-                    out_vk: custom_vk.clone(),
+                    out_pk: proving_key_path.clone(),
+                    out_vk: verifying_key_path.clone(),
                 },
             },
             &db_path,
@@ -2169,8 +2182,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(setup_res["status"], "success");
-        assert!(custom_pk.exists());
-        assert!(custom_vk.exists());
+        assert!(proving_key_path.exists());
+        assert!(verifying_key_path.exists());
 
         // Prove with custom pk
         let prove_custom_res = execute(
@@ -2180,7 +2193,7 @@ mod tests {
                     id: "usr_bob".into(),
                     condition: "balance >= 1000 AND age >= 18".into(),
                     salt: None,
-                    pk: Some(custom_pk),
+                    pk: Some(proving_key_path),
                 },
             },
             &db_path,
@@ -2199,7 +2212,7 @@ mod tests {
             Command::Zk {
                 command: ZkCommand::Verify {
                     proof: custom_proof_file,
-                    vk: Some(custom_vk),
+                    vk: Some(verifying_key_path),
                 },
             },
             &db_path,

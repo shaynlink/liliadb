@@ -21,7 +21,6 @@
     "lilia": "cargo run -p lilia-cli --"
   },
   "devDependencies": {
-    "@msgpack/msgpack": "3.1.2",
     "@nx/js": "23.2.1",
     "@types/react": "^18.3.31",
     "better-sqlite3": "^13.0.3",

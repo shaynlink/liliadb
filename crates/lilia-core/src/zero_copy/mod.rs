@@ -44,7 +44,8 @@ where
 pub fn access_archived<T>(bytes: &[u8]) -> Result<&T::Archived>
 where
     T: Archive,
-    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, RancorError>>,
+    T::Archived:
+        for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, RancorError>>,
 {
     rkyv::access::<T::Archived, RancorError>(bytes).map_err(|e| {
         LiliaError::new(

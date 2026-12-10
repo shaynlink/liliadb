@@ -68,11 +68,12 @@ fn test_occ_basic_commit_and_ryow() -> Result<()> {
 
 #[test]
 fn test_occ_concurrent_non_conflicting_writes() -> Result<()> {
+    const THREAD_COUNT: usize = 50;
+
     let temp = tempfile::tempdir().expect("tempdir");
     let db_path = temp.path().join("occ_concurrent.lilia");
     let db = Arc::new(Database::open(DatabaseOptions::durable(&db_path))?);
 
-    const THREAD_COUNT: usize = 50;
     let mut handles = Vec::with_capacity(THREAD_COUNT);
 
     let barrier = Arc::new(std::sync::Barrier::new(THREAD_COUNT));
@@ -180,6 +181,9 @@ fn test_occ_conflict_detection() -> Result<()> {
 
 #[test]
 fn test_occ_automatic_retry() -> Result<()> {
+    const WORKERS: usize = 20;
+    const INCREMENTS_PER_WORKER: usize = 5;
+
     let temp = tempfile::tempdir().expect("tempdir");
     let db_path = temp.path().join("occ_retry.lilia");
     let db = Arc::new(Database::open(DatabaseOptions::durable(&db_path))?);
@@ -191,8 +195,6 @@ fn test_occ_automatic_retry() -> Result<()> {
         Ok(())
     })?;
 
-    const WORKERS: usize = 20;
-    const INCREMENTS_PER_WORKER: usize = 5;
     let mut handles = Vec::with_capacity(WORKERS);
 
     for _ in 0..WORKERS {
@@ -324,13 +326,13 @@ fn test_occ_graph_operations_and_ryow() -> Result<()> {
 
 #[test]
 fn test_occ_massive_throughput_and_group_commit_ratio() -> Result<()> {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let db_path = temp.path().join("occ_throughput.lilia");
-    let db = Arc::new(Database::open(DatabaseOptions::durable(&db_path))?);
-
     const THREADS: usize = 20;
     const TX_PER_THREAD: usize = 10;
     const TOTAL_TX: usize = THREADS * TX_PER_THREAD;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let db_path = temp.path().join("occ_throughput.lilia");
+    let db = Arc::new(Database::open(DatabaseOptions::durable(&db_path))?);
 
     let barrier = Arc::new(std::sync::Barrier::new(THREADS));
     let mut handles = Vec::with_capacity(THREADS);
@@ -367,7 +369,8 @@ fn test_occ_massive_throughput_and_group_commit_ratio() -> Result<()> {
     assert_eq!(stats.conflicts_detected, 0);
 
     // Group commits executed should be a fraction of the total transactions
-    let ratio = (stats.transactions_committed as f64) / (stats.group_commits_executed as f64);
+    let ratio =
+        lilia_core::numeric::ratio(stats.transactions_committed, stats.group_commits_executed);
     println!(
         "Total transactions: {}, Group commits: {}, Batching ratio: {:.2}x, Elapsed: {:?}",
         stats.transactions_committed, stats.group_commits_executed, ratio, elapsed

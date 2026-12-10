@@ -5,11 +5,12 @@
 //! plans to synthesize pedagogical diagnostics and predictive index recommendations.
 
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use lilia_core::energy::{
     DeviceEnergyProfile, EnergyDiagnosis, QueryEnergyDiagnostic, QueryEnergyMetrics,
 };
+use lilia_core::numeric::{approx_f64, ratio, round_to_u64};
 use lilia_core::wear::FlashWearTracker;
 use lilia_core::Result;
 use lilia_sqlite_native::{ExplainPlanRow, NativeConnection};
@@ -45,6 +46,10 @@ impl BatteryAwareProfiler {
 
     /// Diagnoses and profiles a SQL statement, executing it on the given connection
     /// and analyzing the SQLite query plan to produce pedagogical recommendations.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the statement cannot be prepared, bound,
+    /// executed or explained.
     pub fn diagnose_sql(
         &self,
         conn: &NativeConnection,
@@ -91,6 +96,9 @@ impl BatteryAwareProfiler {
 
     /// Profiles the physical execution of a query and returns its hardware metrics
     /// along with the retrieved rows.
+    ///
+    /// # Errors
+    /// Returns the SQLite error if the statement cannot be prepared, bound or executed.
     pub fn profile_execution(
         &self,
         conn: &NativeConnection,
@@ -113,11 +121,12 @@ impl BatteryAwareProfiler {
 
         // Execute query
         let mut rows = Vec::new();
+        let column_indices = 0..i32::try_from(col_count).unwrap_or(i32::MAX);
         while stmt.step()? {
-            let mut row = Vec::with_capacity(col_count);
-            for i in 0..col_count {
-                row.push(crate::sql::read_column_as_json(&stmt, i as i32));
-            }
+            let row: Vec<Value> = column_indices
+                .clone()
+                .map(|i| crate::sql::read_column_as_json(&stmt, i))
+                .collect();
             rows.push(row);
         }
 
@@ -129,17 +138,21 @@ impl BatteryAwareProfiler {
         let pager_after = conn.pager_stats(false);
         let wear_after = self.wear_tracker.snapshot(now_ms, &wear_policy);
 
-        let cache_hits = (pager_after.cache_hit - pager_before.cache_hit).max(0) as u64;
-        let cache_misses = (pager_after.cache_miss - pager_before.cache_miss).max(0) as u64;
-        let cache_writes = (pager_after.cache_write - pager_before.cache_write).max(0) as u64;
+        let cache_hits = counter_delta(pager_after.cache_hit, pager_before.cache_hit);
+        let cache_misses = counter_delta(pager_after.cache_miss, pager_before.cache_miss);
+        let cache_writes = counter_delta(pager_after.cache_write, pager_before.cache_write);
         let fsync_count = wear_after
             .total_fsync_count
             .saturating_sub(wear_before.total_fsync_count);
 
-        let lookaside_misses = ((pager_after.lookaside_miss_size
-            - pager_before.lookaside_miss_size)
-            + (pager_after.lookaside_miss_full - pager_before.lookaside_miss_full))
-            .max(0) as u64;
+        let lookaside_misses = counter_delta(
+            pager_after.lookaside_miss_size,
+            pager_before.lookaside_miss_size,
+        )
+        .saturating_add(counter_delta(
+            pager_after.lookaside_miss_full,
+            pager_before.lookaside_miss_full,
+        ));
 
         let metrics = QueryEnergyMetrics {
             execution_time_us: elapsed_us,
@@ -277,13 +290,13 @@ fn synthesize_recommendation(
             let n = metrics.full_scan_steps.max(row_count).max(100);
 
             // Index seek work: O(log2 N) B-tree page lookups + matching fraction
-            let index_seek_steps = ((n as f64).log2().ceil() as u64).max(3);
+            let index_seek_steps = round_to_u64(approx_f64(n).log2().ceil()).max(3);
             let matching_steps = (n / 25).max(1); // typical filtered selectivity
             let indexed_total_work = index_seek_steps + matching_steps;
 
-            let savings_ratio = (n.saturating_sub(indexed_total_work) as f64) / (n as f64).max(1.0);
+            let savings_ratio = ratio(n.saturating_sub(indexed_total_work), n);
             let savings_pct = (savings_ratio * 100.0).clamp(50.0, 99.0);
-            let savings_int = savings_pct.round() as u64;
+            let savings_int = round_to_u64(savings_pct);
 
             let pred_energy =
                 ((current_energy_uj * (1.0 - savings_pct / 100.0)) * 10.0).round() / 10.0;
@@ -460,7 +473,9 @@ fn extract_order_by_col(sql: &str) -> Option<String> {
 fn fetch_table_row_count(conn: &NativeConnection, table: &str) -> Option<u64> {
     let clean = clean_ident(table);
     let count_sql = format!("SELECT count(*) FROM {clean};");
-    conn.query_int(&count_sql).ok().map(|c| c.max(0) as u64)
+    conn.query_int(&count_sql)
+        .ok()
+        .map(|c| u64::try_from(c).unwrap_or(0))
 }
 
 fn clean_ident(s: &str) -> String {
@@ -480,6 +495,12 @@ fn sanitize_slug(val: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Growth of a monotonic SQLite counter between two snapshots; a counter that
+/// went backwards (reset) counts as zero.
+fn counter_delta(after: i64, before: i64) -> u64 {
+    u64::try_from(after.saturating_sub(before)).unwrap_or(0)
 }
 
 #[cfg(test)]

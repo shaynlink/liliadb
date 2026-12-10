@@ -57,11 +57,20 @@ impl Candidate {
     }
 }
 
+/// One edge read while expanding a graph stage.
+struct EdgeRow {
+    graph: String,
+    source: String,
+    target: String,
+    kind: String,
+    weight: f64,
+}
+
 /// Executes the given logical plan against the database instance.
 ///
 /// # Errors
 /// Returns [`LiliaError`] if storage or query operations fail.
-pub fn execute_plan(db: &Database, plan: LogicalQueryPlan) -> Result<QueryResult> {
+pub fn execute_plan(db: &Database, plan: &LogicalQueryPlan) -> Result<QueryResult> {
     // -------------------------------------------------------------
     // Step 1: Base Source Ingestion & Filter Pushdown
     // -------------------------------------------------------------
@@ -314,14 +323,6 @@ pub fn execute_plan(db: &Database, plan: LogicalQueryPlan) -> Result<QueryResult
             } else {
                 stmt.bind_text_static(1, &source_id)?;
                 stmt.bind_text_static(2, &gstage.kind)?;
-            }
-
-            struct EdgeRow {
-                graph: String,
-                source: String,
-                target: String,
-                kind: String,
-                weight: f64,
             }
 
             let mut edges = Vec::new();

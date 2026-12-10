@@ -75,7 +75,7 @@ impl Database {
         // Fast path: L1 Cache Hit (0.00 ms)
         if let Some(cached) = self.cache.get_graph_node(graph, id) {
             if let Some(ref prefetcher) = self.prefetcher {
-                prefetcher.on_access(lilia_core::AccessTarget::graph_node(graph, id));
+                prefetcher.on_access(&lilia_core::AccessTarget::graph_node(graph, id));
             }
             return Ok(Some((*cached).clone()));
         }
@@ -129,7 +129,7 @@ impl Database {
         };
 
         if let Some(ref prefetcher) = self.prefetcher {
-            prefetcher.on_access(lilia_core::AccessTarget::graph_node(graph, id));
+            prefetcher.on_access(&lilia_core::AccessTarget::graph_node(graph, id));
         }
 
         Ok(node_opt)

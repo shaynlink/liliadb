@@ -423,7 +423,11 @@ pub(crate) fn register_sql_functions(
             ));
         };
         let scale = if args.len() >= 3 && !args[2].is_null() {
-            args[2].as_int64() as u8
+            let Ok(scale) = u8::try_from(args[2].as_int64()) else {
+                ctx.set_result_error("paillier scale must be between 0 and 255");
+                return Ok(());
+            };
+            scale
         } else {
             0
         };
@@ -597,7 +601,7 @@ pub(crate) fn register_sql_functions(
         Ok(())
     })?;
 
-    let key_reg_p_sum = Arc::clone(key_registry);
+    let key_reg_p_aggregate = Arc::clone(key_registry);
     conn.register_aggregate_function(
         "lilia_paillier_sum",
         1,
@@ -618,7 +622,7 @@ pub(crate) fn register_sql_functions(
                 return Ok(());
             };
             if acc.is_none() {
-                if let Some(pk) = key_reg_p_sum.get_paillier_public(&env.key_id) {
+                if let Some(pk) = key_reg_p_aggregate.get_paillier_public(&env.key_id) {
                     *acc = Some((
                         lilia_core::HomomorphicSumAccumulator::new(pk),
                         env.key_id.clone(),
@@ -663,11 +667,11 @@ pub(crate) fn register_sql_functions(
                         match target {
                             lilia_core::json::BinaryValueRef::Null => ctx.set_result_null(),
                             lilia_core::json::BinaryValueRef::Bool(b) => {
-                                ctx.set_result_int64(i64::from(b))
+                                ctx.set_result_int64(i64::from(b));
                             }
                             lilia_core::json::BinaryValueRef::Int64(i) => ctx.set_result_int64(i),
                             lilia_core::json::BinaryValueRef::Float64(f) => {
-                                ctx.set_result_double(f)
+                                ctx.set_result_double(f);
                             }
                             lilia_core::json::BinaryValueRef::String(s) => ctx.set_result_text(s),
                             _ => {
@@ -694,16 +698,16 @@ pub(crate) fn register_sql_functions(
                                 match target {
                                     lilia_core::json::BinaryValueRef::Null => ctx.set_result_null(),
                                     lilia_core::json::BinaryValueRef::Bool(b) => {
-                                        ctx.set_result_int64(i64::from(b))
+                                        ctx.set_result_int64(i64::from(b));
                                     }
                                     lilia_core::json::BinaryValueRef::Int64(i) => {
-                                        ctx.set_result_int64(i)
+                                        ctx.set_result_int64(i);
                                     }
                                     lilia_core::json::BinaryValueRef::Float64(f) => {
-                                        ctx.set_result_double(f)
+                                        ctx.set_result_double(f);
                                     }
                                     lilia_core::json::BinaryValueRef::String(s) => {
-                                        ctx.set_result_text(s)
+                                        ctx.set_result_text(s);
                                     }
                                     _ => {
                                         let val = target.to_json_value();
@@ -946,7 +950,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         match lilia_core::h3::cell_to_lat_lng(cell) {
             Ok((lat, _)) => ctx.set_result_double(lat),
             Err(_) => ctx.set_result_null(),
@@ -959,7 +963,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         match lilia_core::h3::cell_to_lat_lng(cell) {
             Ok((_, lng)) => ctx.set_result_double(lng),
             Err(_) => ctx.set_result_null(),
@@ -972,7 +976,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         ctx.set_result_text(&lilia_core::h3::cell_to_string(cell));
         Ok(())
     })?;
@@ -995,7 +999,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         match lilia_core::h3::resolution(cell) {
             Ok(res) => ctx.set_result_int64(i64::from(res)),
             Err(_) => ctx.set_result_null(),
@@ -1008,7 +1012,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         let parent_res = args[1].as_int64();
         let p_res_u8 = match u8::try_from(parent_res) {
             Ok(r) if r <= 15 => r,
@@ -1029,8 +1033,8 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let c1 = args[0].as_int64() as u64;
-        let c2 = args[1].as_int64() as u64;
+        let c1 = args[0].as_int64().cast_unsigned();
+        let c2 = args[1].as_int64().cast_unsigned();
         match lilia_core::h3::grid_distance(c1, c2) {
             Ok(dist) => ctx.set_result_int64(dist),
             Err(_) => ctx.set_result_null(),
@@ -1043,8 +1047,8 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
-        ctx.set_result_int64(if lilia_core::h3::is_valid(cell) { 1 } else { 0 });
+        let cell = args[0].as_int64().cast_unsigned();
+        ctx.set_result_int64(i64::from(lilia_core::h3::is_valid(cell)));
         Ok(())
     })?;
 
@@ -1053,7 +1057,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         let c_res = match u8::try_from(args[1].as_int64()) {
             Ok(r) if r <= 15 => r,
             _ => {
@@ -1073,7 +1077,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         let c_res = match u8::try_from(args[1].as_int64()) {
             Ok(r) if r <= 15 => r,
             _ => {
@@ -1093,13 +1097,10 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
-        let k = match u32::try_from(args[1].as_int64()) {
-            Ok(v) => v,
-            _ => {
-                ctx.set_result_null();
-                return Ok(());
-            }
+        let cell = args[0].as_int64().cast_unsigned();
+        let Ok(k) = u32::try_from(args[1].as_int64()) else {
+            ctx.set_result_null();
+            return Ok(());
         };
         match lilia_core::h3::k_ring(cell, k) {
             Ok(neighbors) => {
@@ -1116,7 +1117,7 @@ pub(crate) fn register_sql_functions(
             ctx.set_result_null();
             return Ok(());
         }
-        let cell = args[0].as_int64() as u64;
+        let cell = args[0].as_int64().cast_unsigned();
         match lilia_core::h3::cell_to_boundary(cell) {
             Ok(coords) => {
                 let json = lilia_core::coords_to_geopoly_json(&coords);
@@ -1325,20 +1326,19 @@ pub(crate) fn register_sql_functions(
         if args.len() >= 4 && !args[3].is_null() {
             let mem = args[3].as_int64();
             if mem > 0 {
-                config.memory_limit_bytes = mem as usize;
+                config.memory_limit_bytes = crate::storage::sql_count(mem);
             }
         }
         if args.len() >= 5 && !args[4].is_null() {
             let fuel = args[4].as_int64();
             if fuel > 0 {
-                config.fuel_limit = fuel as u64;
+                config.fuel_limit = fuel.unsigned_abs();
             }
         }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
 
         match wasm_reg_register.register(name, bytecode, config, now) {
             Ok(_) => {
@@ -1359,7 +1359,7 @@ pub(crate) fn register_sql_functions(
         }
         let name = args[0].as_text();
         let removed = wasm_reg_unregister.unregister(name).is_some();
-        ctx.set_result_int64(if removed { 1 } else { 0 });
+        ctx.set_result_int64(i64::from(removed));
         Ok(())
     })?;
 
@@ -1432,7 +1432,7 @@ pub(crate) fn register_sql_functions(
 
             match lilia_zk::ZkVerifier::verify(&bundle, vk.as_ref()) {
                 Ok(report) => {
-                    ctx.set_result_int64(if report.valid { 1 } else { 0 });
+                    ctx.set_result_int64(i64::from(report.valid));
                 }
                 Err(e) => {
                     ctx.set_result_error(&format!("zk_verify error: {e}"));
@@ -1448,8 +1448,13 @@ pub(crate) fn register_sql_functions(
                 return Ok(());
             }
             let doc_id = args[0].as_text();
-            let balance = args[1].as_int64() as u64;
-            let age = args[2].as_int64() as u64;
+            let (Ok(balance), Ok(age)) = (
+                u64::try_from(args[1].as_int64()),
+                u64::try_from(args[2].as_int64()),
+            ) else {
+                ctx.set_result_error("zk_commit balance and age must be non-negative");
+                return Ok(());
+            };
 
             let doc_id_fr = lilia_zk::str_to_fr(doc_id);
             let balance_fr = lilia_zk::u64_to_fr(balance);
@@ -1742,6 +1747,101 @@ fn extract_temporal_value(s: &str) -> Option<(String, usize)> {
     }
 }
 
+/// The transaction-time keyword that starts `lower`, if any.
+fn transaction_time_prefix(lower: &str) -> Option<&'static str> {
+    const PREFIXES: [&str; 4] = [
+        "as of transaction_time ",
+        "as of transaction ",
+        "as of system_time ",
+        "as of system time ",
+    ];
+    if let Some(prefix) = PREFIXES.into_iter().find(|p| lower.starts_with(p)) {
+        return Some(prefix);
+    }
+    // `AS OF TRANSACTION` directly followed by a quoted value or the end of the query.
+    let bare = "as of transaction";
+    let rest = lower.strip_prefix(bare)?;
+    (rest.is_empty() || rest.starts_with('\'') || rest.starts_with('"')).then_some(bare)
+}
+
+/// The valid-time keyword that starts `lower`, if any.
+fn valid_time_prefix(lower: &str) -> Option<&'static str> {
+    [
+        "for valid_time ",
+        "for valid time ",
+        "for business_time ",
+        "for application_time ",
+    ]
+    .into_iter()
+    .find(|p| lower.starts_with(p))
+}
+
+/// Outcome of parsing the value that follows a valid-time keyword.
+enum ValidTimeValue {
+    /// No clause value follows the keyword.
+    Missing,
+    /// A value is present but is not a valid timestamp: the query is not rewritten.
+    Invalid,
+    /// The clause and the number of bytes it spans after the keyword.
+    Found(ValidTimeClause, usize),
+}
+
+/// Parses what follows a valid-time keyword: `BETWEEN a AND b`, `AS OF t`, or a bare value.
+fn parse_valid_time_value(after_keyword: &str) -> ValidTimeValue {
+    let after_prefix = after_keyword.trim_start();
+    let p_ws = after_keyword.len() - after_prefix.len();
+    let lower_after = after_prefix.to_ascii_lowercase();
+
+    if lower_after.starts_with("between ") {
+        let after_between = &after_prefix[8..];
+        let Some((val1_str, eaten1)) = extract_temporal_value(after_between) else {
+            return ValidTimeValue::Invalid;
+        };
+        let rest_between = after_between[eaten1..].trim_start();
+        let b_ws = (after_between.len() - eaten1) - rest_between.len();
+        if !rest_between.to_ascii_lowercase().starts_with("and ") {
+            return ValidTimeValue::Missing;
+        }
+        let after_and = &rest_between[4..];
+        let Some((val2_str, eaten2)) = extract_temporal_value(after_and) else {
+            return ValidTimeValue::Invalid;
+        };
+        let (Ok(ms1), Ok(mut ms2)) = (
+            lilia_core::parse_iso_to_ms(&val1_str),
+            lilia_core::parse_iso_to_ms(&val2_str),
+        ) else {
+            return ValidTimeValue::Invalid;
+        };
+        // A bare date as upper bound includes that whole day.
+        if !val2_str.contains('T') && !val2_str.contains(' ') && ms2 < i64::MAX - 86_400_000 {
+            ms2 += 86_400_000;
+        }
+        let eaten = p_ws + 8 + eaten1 + b_ws + 4 + eaten2;
+        return ValidTimeValue::Found(ValidTimeClause::Between(ms1, ms2), eaten);
+    }
+
+    let ((val_str, eaten), keyword_len) = if lower_after.starts_with("as of ") {
+        let Some(found) = extract_temporal_value(&after_prefix[6..]) else {
+            return ValidTimeValue::Invalid;
+        };
+        (found, 6)
+    } else {
+        let Some(found) = extract_temporal_value(after_prefix) else {
+            return ValidTimeValue::Missing;
+        };
+        (found, 0)
+    };
+    let spec = if val_str.eq_ignore_ascii_case("all") {
+        ValidTimeClause::All
+    } else {
+        let Ok(ms) = lilia_core::parse_iso_to_ms(&val_str) else {
+            return ValidTimeValue::Invalid;
+        };
+        ValidTimeClause::Point(ms)
+    };
+    ValidTimeValue::Found(spec, p_ws + keyword_len + eaten)
+}
+
 fn find_bitemporal_clause(sql: &str) -> Option<BitemporalClauseMatch> {
     let lower = sql.to_ascii_lowercase();
     let from_keyword = "from ";
@@ -1779,25 +1879,7 @@ fn find_bitemporal_clause(sql: &str) -> Option<BitemporalClauseMatch> {
         let ws_len = rest.len() - trimmed_rest.len();
         let trimmed_lower = &rest_lower[ws_len..];
 
-        let tt_prefix = if trimmed_lower.starts_with("as of transaction_time ") {
-            Some("as of transaction_time ")
-        } else if trimmed_lower.starts_with("as of transaction ") {
-            Some("as of transaction ")
-        } else if trimmed_lower.starts_with("as of system_time ") {
-            Some("as of system_time ")
-        } else if trimmed_lower.starts_with("as of system time ") {
-            Some("as of system time ")
-        } else if trimmed_lower.starts_with("as of transaction")
-            && (trimmed_lower.len() == 17
-                || trimmed_lower[17..].starts_with('\'')
-                || trimmed_lower[17..].starts_with('"'))
-        {
-            Some("as of transaction")
-        } else {
-            None
-        };
-
-        if let Some(prefix) = tt_prefix {
+        if let Some(prefix) = transaction_time_prefix(trimmed_lower) {
             if tt_clause.is_some() {
                 break;
             }
@@ -1815,69 +1897,18 @@ fn find_bitemporal_clause(sql: &str) -> Option<BitemporalClauseMatch> {
             }
         }
 
-        let vt_prefix = if trimmed_lower.starts_with("for valid_time ") {
-            Some("for valid_time ")
-        } else if trimmed_lower.starts_with("for valid time ") {
-            Some("for valid time ")
-        } else if trimmed_lower.starts_with("for business_time ") {
-            Some("for business_time ")
-        } else if trimmed_lower.starts_with("for application_time ") {
-            Some("for application_time ")
-        } else {
-            None
-        };
-
-        if let Some(prefix) = vt_prefix {
+        if let Some(prefix) = valid_time_prefix(trimmed_lower) {
             if vt_clause.is_some() {
                 break;
             }
-            let after_prefix = trimmed_rest[prefix.len()..].trim_start();
-            let p_ws = (trimmed_rest.len() - prefix.len()) - after_prefix.len();
-            let lower_after = after_prefix.to_ascii_lowercase();
-
-            if lower_after.starts_with("between ") {
-                let after_between = &after_prefix[8..];
-                let (val1_str, eaten1) = extract_temporal_value(after_between)?;
-                let rest_between = after_between[eaten1..].trim_start();
-                let b_ws = (after_between.len() - eaten1) - rest_between.len();
-                let lower_rest_between = rest_between.to_ascii_lowercase();
-                if lower_rest_between.starts_with("and ") {
-                    let after_and = &rest_between[4..];
-                    let (val2_str, eaten2) = extract_temporal_value(after_and)?;
-                    let ms1 = lilia_core::parse_iso_to_ms(&val1_str).ok()?;
-                    let mut ms2 = lilia_core::parse_iso_to_ms(&val2_str).ok()?;
-                    if !val2_str.contains('T')
-                        && !val2_str.contains(' ')
-                        && ms2 < i64::MAX - 86_400_000
-                    {
-                        ms2 += 86_400_000;
-                    }
-                    vt_clause = Some(ValidTimeClause::Between(ms1, ms2));
-                    current_offset += ws_len + prefix.len() + p_ws + 8 + eaten1 + b_ws + 4 + eaten2;
+            match parse_valid_time_value(&trimmed_rest[prefix.len()..]) {
+                ValidTimeValue::Found(spec, eaten) => {
+                    vt_clause = Some(spec);
+                    current_offset += ws_len + prefix.len() + eaten;
                     continue;
                 }
-            } else if lower_after.starts_with("as of ") {
-                let after_as_of = &after_prefix[6..];
-                let (val_str, eaten) = extract_temporal_value(after_as_of)?;
-                let spec = if val_str.eq_ignore_ascii_case("all") {
-                    ValidTimeClause::All
-                } else {
-                    let ms = lilia_core::parse_iso_to_ms(&val_str).ok()?;
-                    ValidTimeClause::Point(ms)
-                };
-                vt_clause = Some(spec);
-                current_offset += ws_len + prefix.len() + p_ws + 6 + eaten;
-                continue;
-            } else if let Some((val_str, eaten)) = extract_temporal_value(after_prefix) {
-                let spec = if val_str.eq_ignore_ascii_case("all") {
-                    ValidTimeClause::All
-                } else {
-                    let ms = lilia_core::parse_iso_to_ms(&val_str).ok()?;
-                    ValidTimeClause::Point(ms)
-                };
-                vt_clause = Some(spec);
-                current_offset += ws_len + prefix.len() + p_ws + eaten;
-                continue;
+                ValidTimeValue::Invalid => return None,
+                ValidTimeValue::Missing => {}
             }
         }
 
@@ -1890,8 +1921,8 @@ fn find_bitemporal_clause(sql: &str) -> Option<BitemporalClauseMatch> {
 
     let end_in_sql = after_table_idx + current_offset;
     let now = crate::storage::now_ms();
-    let final_tt = tt_clause.unwrap_or(TransactionTimeClause::Point(now));
-    let final_vt = vt_clause.unwrap_or(match final_tt {
+    let transaction_time = tt_clause.unwrap_or(TransactionTimeClause::Point(now));
+    let valid_time = vt_clause.unwrap_or(match transaction_time {
         TransactionTimeClause::Point(t) => ValidTimeClause::Point(t),
         TransactionTimeClause::All => ValidTimeClause::All,
     });
@@ -1900,8 +1931,8 @@ fn find_bitemporal_clause(sql: &str) -> Option<BitemporalClauseMatch> {
         start: table_start_in_sql,
         end: end_in_sql,
         table_name,
-        tt: final_tt,
-        vt: final_vt,
+        tt: transaction_time,
+        vt: valid_time,
     })
 }
 
@@ -2068,7 +2099,7 @@ impl crate::Database {
             let final_sql = if trimmed.to_ascii_lowercase().starts_with("with ") {
                 format!("WITH {}, {}", cte_body, &trimmed[5..])
             } else {
-                format!("WITH {} {}", cte_body, trimmed)
+                format!("WITH {cte_body} {trimmed}")
             };
             return Ok(final_sql);
         }
@@ -2124,17 +2155,17 @@ impl crate::Database {
         Ok(final_sql)
     }
 
-    pub(crate) fn preprocess_rls_sql(&self, sql: &str) -> Result<String> {
+    pub(crate) fn preprocess_rls_sql(&self, sql: &str) -> String {
         let all_policies = self.security_registry.list_policies();
         if all_policies.is_empty() {
-            return Ok(sql.to_string());
+            return sql.to_string();
         }
 
         let lower = sql.to_ascii_lowercase();
         // Skip DDL statements
         if lower.starts_with("create ") || lower.starts_with("drop ") || lower.starts_with("alter ")
         {
-            return Ok(sql.to_string());
+            return sql.to_string();
         }
 
         let mut ctes = Vec::new();
@@ -2175,7 +2206,7 @@ impl crate::Database {
         }
 
         if ctes.is_empty() {
-            return Ok(sql.to_string());
+            return sql.to_string();
         }
 
         let ctes_str = ctes.join(", ");
@@ -2186,7 +2217,7 @@ impl crate::Database {
             format!("WITH {ctes_str} {trimmed}")
         };
 
-        Ok(final_sql)
+        final_sql
     }
 
     fn apply_sql_masking(&self, columns: &[String], rows: &mut [Vec<serde_json::Value>]) {
@@ -2245,7 +2276,7 @@ impl crate::Database {
     #[allow(clippy::too_many_lines)]
     pub fn sql_query(&self, sql: &str, params: &[serde_json::Value]) -> Result<SqlQueryResult> {
         let effective_sql = self.preprocess_time_travel_sql(sql)?;
-        let rls_sql = self.preprocess_rls_sql(&effective_sql)?;
+        let rls_sql = self.preprocess_rls_sql(&effective_sql);
         let trimmed = rls_sql.trim();
         if trimmed.is_empty() {
             return Ok(SqlQueryResult {
@@ -2343,7 +2374,7 @@ impl crate::Database {
             let mut string_cache = Vec::new();
             bind_json_params(&mut stmt, params, &mut string_cache)?;
 
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             let mut rows = Vec::new();
             while stmt.step()? {
                 let mut row_vals = Vec::with_capacity(col_count);
@@ -2411,7 +2442,7 @@ impl crate::Database {
             let mut string_cache = Vec::new();
             bind_json_params(&mut stmt, params, &mut string_cache)?;
 
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             let mut rows = Vec::new();
             let rows_affected = if col_count > 0 {
                 while stmt.step()? {
@@ -2974,7 +3005,7 @@ pub struct SqlStore<'a> {
     db: &'a crate::Database,
 }
 
-impl<'a> SqlStore<'a> {
+impl SqlStore<'_> {
     /// Execute a SQL query without parameters.
     pub fn query(&self, sql: &str) -> Result<SqlQueryResult> {
         self.db.sql_query(sql, &[])

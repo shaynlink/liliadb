@@ -2,6 +2,10 @@ use lilia_core::{doc, BatchOperation, MergeStrategy};
 use lilia_storage_sqlite::{Database, DatabaseOptions};
 use serde_json::json;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "walkthrough example meant to be read top to bottom"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir()?;
     let db_path = temp_dir.path().join("production.lilia");
@@ -61,10 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = std::time::Instant::now();
     let simulation = db.branch("simulation_promo_noel")?;
     let branch_latency = t0.elapsed();
-    println!(
-        "  -> Branch 'simulation_promo_noel' created in {:?}",
-        branch_latency
-    );
+    println!("  -> Branch 'simulation_promo_noel' created in {branch_latency:?}");
     println!(
         "  -> Dirty pages in memory: {}",
         simulation.dirty_page_count()
@@ -122,13 +123,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let name = format!("scenario_discount_{discount_pct}");
         let branch = db.branch(&name)?;
 
-        let multiplier = 1.0 - (discount_pct as f64 / 100.0);
+        let multiplier = 1.0 - (f64::from(discount_pct) / 100.0);
         branch
             .json()
             .update_all("products", doc! { "$mul": { "price": multiplier } })?;
 
         // Simulated volume elasticity: volume increases as discount increases
-        let volume_factor = 1.0 + (discount_pct as f64 * 0.08); // 8% more sales per 1% discount
+        let volume_factor = 1.0 + (f64::from(discount_pct) * 0.08); // 8% more sales per 1% discount
         let simulated_revenue =
             (1500.0 * multiplier + 1200.0 * multiplier + 600.0 * multiplier) * volume_factor;
 
@@ -142,10 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (best_name, _, best_rev, best_pct) = scenarios.first().unwrap();
-    println!(
-        "\n  Optimal Scenario Chosen: {} ({}% discount) -> ${:.2}",
-        best_name, best_pct, best_rev
-    );
+    println!("\n  Optimal Scenario Chosen: {best_name} ({best_pct}% discount) -> ${best_rev:.2}");
 
     // [5] Fusion Atomique dans Main
     println!("\n[5] Atomic Merge into Production (FastForward):");
