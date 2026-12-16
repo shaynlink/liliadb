@@ -107,7 +107,15 @@ internal open class ForeignBytes : Structure() {
     class ByValue : ForeignBytes(), Structure.ByValue
 }
 
-// Converter for `&[u8]` / `[ByRef] bytes` arguments.
+// Converter for `&[u8]` / `[ByRef] bytes` AND `&mut [u8]` / `[ByMutRef] bytes`
+// arguments.
+//
+// Both take the identical zero-copy path: a direct `ByteBuffer`'s native
+// address is handed to Rust as a borrow for the duration of the (synchronous)
+// call. For `&mut [u8]` arguments Rust may WRITE through this pointer, and the
+// writes land directly in the caller's `ByteBuffer` — there is no read-only
+// direct-buffer distinction at the JNA layer, so callers that pass a buffer
+// they expect to stay unmodified must not use a `&mut [u8]` function.
 //
 // Only `lower` is valid — zero-copy byte buffers only flow foreign -> Rust,
 // and only in argument position. `lift`, `read`, `write`, and
@@ -117,6 +125,7 @@ internal open class ForeignBytes : Structure() {
 //
 // The provided `ByteBuffer` MUST be direct — only direct buffers have a
 // stable native address that JNA can expose via `getDirectBufferPointer`.
+// Rust borrows [position, limit); position and limit are not changed.
 // The returned `ForeignBytes.ByValue` is only valid for the duration of
 // the FFI call; the Rust side treats it as a borrow.
 internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, ForeignBytes.ByValue> {
@@ -127,7 +136,8 @@ internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, Forei
         fb.len = remaining
         // Zero-length direct buffers: skip getDirectBufferPointer (platform-variable behavior)
         // and pass null. The Rust side treats (null, 0) as &[].
-        fb.data = if (remaining == 0) null else com.sun.jna.Native.getDirectBufferPointer(value)
+        // getDirectBufferPointer ignores position(), so offset the pointer by it.
+        fb.data = if (remaining == 0) null else com.sun.jna.Native.getDirectBufferPointer(value)?.share(value.position().toLong())
         return fb
     }
 
@@ -269,23 +279,71 @@ interface UniffiRustCallStatusErrorHandler<E> {
     fun lift(error_buf: RustBuffer.ByValue): E;
 }
 
+/**
+ * Reusable native memory for the `RustCallStatus` out-parameter of Kotlin -> Rust calls.
+ *
+ * Every FFI function that can fail takes a pointer to a `RustCallStatus`, which Rust writes to
+ * only when the call fails. Passing a `UniffiRustCallStatus` JNA `Structure` for it means
+ * allocating the Structure (and its nested `RustBuffer` and native `Memory`) on every call, and
+ * JNA copying it to and from native memory by reflection before and after the call. That costs
+ * far more than the call itself. Instead, FFI functions take the status as a plain `Pointer` to
+ * this buffer, and a `Structure` is only built when Rust reports an error.
+ *
+ * Rust expects the caller to have set the status to success before the call, and leaves it alone
+ * when the call succeeds. One buffer per thread is enough, even when a call re-enters Rust from a
+ * callback interface on the same thread, as long as whoever reads a failure also resets the
+ * buffer (`takeFailure`). The buffer is then all zeros at every moment except between Rust
+ * writing a failure and the caller reading it, so an inner call's failure can't become the
+ * result of the call it's nested in, and a successful call reads the zeros Rust left untouched.
+ *
+ * Thread safety: each thread has its own buffer (a `ThreadLocal`), and Rust only writes to the
+ * status during the call, on the calling thread, so a buffer is never shared between threads.
+ *
+ * @suppress
+ */
+internal object UniffiRustCallStatusBuffer {
+    private val size: Int = UniffiRustCallStatus().size()
+
+    // Not `ThreadLocal.withInitial`, which needs Android API level 26.
+    private val buffer = object : ThreadLocal<com.sun.jna.Memory>() {
+        override fun initialValue() = com.sun.jna.Memory(size.toLong()).also { it.clear() }
+    }
+
+    // get() is nullable on some platforms (Android) and not on others (JDK).
+    // `!!` ensures it works in both environments.
+    // `get()` never returns a null value since we implement `initialValue()`.
+    fun get(): Pointer = buffer.get()!!
+
+    /** Copy a failed call's status out for the error handlers and reset the buffer to success. */
+    fun takeFailure(buffer: Pointer): UniffiRustCallStatus {
+        val status = UniffiRustCallStatus()
+        status.pointer.write(0, buffer.getByteArray(0, size), 0, size)
+        status.read()
+        buffer.setByte(0, UNIFFI_CALL_SUCCESS)
+        return status
+    }
+}
+
 // Helpers for calling Rust
 // In practice we usually need to be synchronized to call this safely, so it doesn't
 // synchronize itself
 
 // Call a rust function that returns a Result<>.  Pass in the Error class companion that corresponds to the Err
-private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (UniffiRustCallStatus) -> U): U {
-    var status = UniffiRustCallStatus()
+//
+// `callback` receives a pointer to the `RustCallStatus` to pass to the FFI function.
+private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (Pointer) -> U): U {
+    val status = UniffiRustCallStatusBuffer.get()
     val return_value = callback(status)
-    uniffiCheckCallStatus(errorHandler, status)
+    // `code` is the first field, a single byte.
+    if (status.getByte(0) != UNIFFI_CALL_SUCCESS) {
+        uniffiHandleCallError(errorHandler, UniffiRustCallStatusBuffer.takeFailure(status))
+    }
     return return_value
 }
 
-// Check UniffiRustCallStatus and throw an error if the call wasn't successful
-private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus) {
-    if (status.isSuccess()) {
-        return
-    } else if (status.isError()) {
+// Throw the exception for a failed call's UniffiRustCallStatus
+private fun<E: kotlin.Exception> uniffiHandleCallError(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus): Nothing {
+    if (status.isError()) {
         throw errorHandler.lift(status.error_buf)
     } else if (status.isPanic()) {
         // when the rust code sees a panic, it tries to construct a rustbuffer
@@ -297,7 +355,7 @@ private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustC
             throw InternalException("Rust panic")
         }
     } else {
-        throw InternalException("Unknown rust call status: $status.code")
+        throw InternalException("Unknown rust call status: ${status.code}")
     }
 }
 
@@ -314,7 +372,7 @@ object UniffiNullRustCallStatusErrorHandler: UniffiRustCallStatusErrorHandler<In
 }
 
 // Call a rust function that returns a plain value
-private inline fun <U> uniffiRustCall(callback: (UniffiRustCallStatus) -> U): U {
+private inline fun <U> uniffiRustCall(callback: (Pointer) -> U): U {
     return uniffiRustCallWithError(UniffiNullRustCallStatusErrorHandler, callback)
 }
 
@@ -325,7 +383,7 @@ internal inline fun<T> uniffiTraitInterfaceCall(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
         val err = try { e.stackTraceToString() } catch(_: Throwable) { "" }
         callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
         callStatus.error_buf = FfiConverterString.lower(err)
@@ -340,7 +398,7 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
         if (e is E) {
             callStatus.code = UNIFFI_CALL_ERROR
             callStatus.error_buf = lowerError(e)
@@ -896,219 +954,220 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "lilia_ffi"))
+        uniffiEnsureInitialized()
         
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_lilia_ffi_fn_clone_liliadatabase(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_clone_liliadatabase(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_lilia_ffi_fn_free_liliadatabase(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_free_liliadatabase(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_lilia_ffi_fn_constructor_liliadatabase_open(`path`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_constructor_liliadatabase_open(`path`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_checkpoint(`ptr`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_checkpoint_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_checkpoint_sync(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_close(`ptr`: Long,`timeoutMs`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_close_sync(`ptr`: Long,`timeoutMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_close_sync(`ptr`: Long,`timeoutMs`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_delete(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_delete_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_delete_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_fuzzy_search(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_fuzzy_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_fuzzy_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_index(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,`content`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_index_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,`content`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_index_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,`content`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_load_dictionary(`ptr`: Long,`collection`: RustBuffer.ByValue,`words`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_load_dictionary_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`words`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_load_dictionary_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`words`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_phonetic_search(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_phonetic_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_phonetic_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_search(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_search_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_suggest(`ptr`: Long,`collection`: RustBuffer.ByValue,`prefix`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_suggest_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`prefix`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_fts_suggest_sync(`ptr`: Long,`collection`: RustBuffer.ByValue,`prefix`: RustBuffer.ByValue,`maxDistance`: Byte,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_add_fence(`ptr`: Long,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,`polygonJson`: RustBuffer.ByValue,`metadata`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_add_fence_sync(`ptr`: Long,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,`polygonJson`: RustBuffer.ByValue,`metadata`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_add_fence_sync(`ptr`: Long,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,`polygonJson`: RustBuffer.ByValue,`metadata`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_contains_point(`ptr`: Long,`polygonJson`: RustBuffer.ByValue,`lon`: Double,`lat`: Double,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_contains_point_sync(`ptr`: Long,`polygonJson`: RustBuffer.ByValue,`lon`: Double,`lat`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_contains_point_sync(`ptr`: Long,`polygonJson`: RustBuffer.ByValue,`lon`: Double,`lat`: Double,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_find_fences_for_point(`ptr`: Long,`lon`: Double,`lat`: Double,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_find_fences_for_point_sync(`ptr`: Long,`lon`: Double,`lat`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_find_fences_for_point_sync(`ptr`: Long,`lon`: Double,`lat`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_get_track_points(`ptr`: Long,`trackId`: RustBuffer.ByValue,`startTime`: RustBuffer.ByValue,`endTime`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_get_track_points_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,`startTime`: RustBuffer.ByValue,`endTime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_get_track_points_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,`startTime`: RustBuffer.ByValue,`endTime`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_record_gps_points(`ptr`: Long,`trackId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_record_gps_points_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_record_gps_points_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_remove_fence(`ptr`: Long,`id`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_remove_fence_sync(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_remove_fence_sync(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_track_distance(`ptr`: Long,`trackId`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_track_distance_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_geo_track_distance_sync(`ptr`: Long,`trackId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Double
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_add_edge(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_add_edge_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_add_edge_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_delete_node(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_delete_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_delete_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_get_node(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_get_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_get_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_neighbors(`ptr`: Long,`graph`: RustBuffer.ByValue,`nodeId`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,`kindFilter`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_neighbors_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`nodeId`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,`kindFilter`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_neighbors_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`nodeId`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,`kindFilter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_reachability(`ptr`: Long,`graph`: RustBuffer.ByValue,`startNodes`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_reachability_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`startNodes`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_reachability_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`startNodes`: RustBuffer.ByValue,`direction`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_remove_edge(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_remove_edge_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_remove_edge_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_set_node(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`metadataJson`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_set_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`metadataJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_graph_set_node_sync(`ptr`: Long,`graph`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`metadataJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_integrity_check(`ptr`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_integrity_check_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_integrity_check_sync(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_create_index(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_create_index_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_create_index_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_delete(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_delete_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_delete_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_drop_index(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_drop_index_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_drop_index_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_find(`ptr`: Long,`space`: RustBuffer.ByValue,`queryJson`: RustBuffer.ByValue,`afterId`: RustBuffer.ByValue,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_find_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`queryJson`: RustBuffer.ByValue,`afterId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_find_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`queryJson`: RustBuffer.ByValue,`afterId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_get(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_get_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_get_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_list_indexes(`ptr`: Long,`space`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_list_indexes_sync(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_list_indexes_sync(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_put(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_put_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_json_put_sync(`ptr`: Long,`space`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_delete(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_delete_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_delete_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_get(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_get_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_get_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_scan(`ptr`: Long,`namespace`: RustBuffer.ByValue,`after`: RustBuffer.ByValue,`limit`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_scan_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`after`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_scan_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`after`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_set(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`expiresAtMs`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_set_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`expiresAtMs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_kv_set_sync(`ptr`: Long,`namespace`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`expiresAtMs`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_quick_check(`ptr`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_quick_check_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_quick_check_sync(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_sql_query(`ptr`: Long,`sql`: RustBuffer.ByValue,`paramsJson`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_sql_query_sync(`ptr`: Long,`sql`: RustBuffer.ByValue,`paramsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_sql_query_sync(`ptr`: Long,`sql`: RustBuffer.ByValue,`paramsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_append_points(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_append_points_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_append_points_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`points`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_apply_retention(`ptr`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_apply_retention_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_apply_retention_sync(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_delete_policy(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_delete_policy_sync(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_delete_policy_sync(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_get_policy(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_get_policy_sync(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_get_policy_sync(`ptr`: Long,`seriesPattern`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_list_policies(`ptr`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_list_policies_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_list_policies_sync(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_auto(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,`maxPoints`: Int,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_auto_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,`maxPoints`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_auto_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,`maxPoints`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range_with_resolution(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`resolutionMs`: Long,`startTime`: Long,`endTime`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range_with_resolution_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`resolutionMs`: Long,`startTime`: Long,`endTime`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_range_with_resolution_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`resolutionMs`: Long,`startTime`: Long,`endTime`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_stats(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_stats_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_query_stats_sync(`ptr`: Long,`seriesId`: RustBuffer.ByValue,`startTime`: Long,`endTime`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_set_policy(`ptr`: Long,`policy`: RustBuffer.ByValue,
     ): Long
-    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_set_policy_sync(`ptr`: Long,`policy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_method_liliadatabase_ts_set_policy_sync(`ptr`: Long,`policy`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_lilia_ffi_fn_func_geo_create_circle_polygon(`centerLon`: Double,`centerLat`: Double,`radiusMeters`: Double,`nVertices`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_func_geo_create_circle_polygon(`centerLon`: Double,`centerLat`: Double,`radiusMeters`: Double,`nVertices`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_lilia_ffi_fn_func_geo_haversine_distance(`lat1`: Double,`lon1`: Double,`lat2`: Double,`lon2`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_func_geo_haversine_distance(`lat1`: Double,`lon1`: Double,`lat2`: Double,`lon2`: Double,uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_lilia_ffi_fn_func_ts_compress_points(`points`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_func_ts_compress_points(`points`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_lilia_ffi_fn_func_ts_decompress_points(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_lilia_ffi_fn_func_ts_decompress_points(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_lilia_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_lilia_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_lilia_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun ffi_lilia_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_lilia_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1116,7 +1175,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_u8(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_lilia_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1124,7 +1183,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_i8(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun ffi_lilia_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1132,7 +1191,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_u16(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_lilia_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1140,7 +1199,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_i16(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer, 
     ): Short
     external fun ffi_lilia_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1148,7 +1207,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_u32(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_lilia_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1156,7 +1215,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_i32(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_lilia_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1164,7 +1223,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_u64(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun ffi_lilia_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1172,7 +1231,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_i64(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun ffi_lilia_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1180,7 +1239,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_f32(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Float
     external fun ffi_lilia_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1188,7 +1247,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_f64(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Double
     external fun ffi_lilia_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1196,7 +1255,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_rust_buffer(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_lilia_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -1204,7 +1263,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_lilia_ffi_rust_future_free_void(`handle`: Long,
     ): Unit
-    external fun ffi_lilia_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_lilia_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
 
         
@@ -1212,7 +1271,7 @@ internal object UniffiLib {
 
 private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
     // Get the bindings contract version from our ComponentInterface
-    val bindings_contract_version = 30
+    val bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     val scaffolding_contract_version = lib.ffi_lilia_ffi_uniffi_contract_version()
     if (bindings_contract_version != scaffolding_contract_version) {
@@ -1221,301 +1280,301 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_lilia_ffi_checksum_func_geo_create_circle_polygon() and 0xFFFF) != 33432) {
+    if ((lib.uniffi_lilia_ffi_checksum_func_geo_create_circle_polygon() and 0xFFFF) != 4039) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_func_geo_haversine_distance() and 0xFFFF) != 8178) {
+    if ((lib.uniffi_lilia_ffi_checksum_func_geo_haversine_distance() and 0xFFFF) != 24013) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_func_ts_compress_points() and 0xFFFF) != 64642) {
+    if ((lib.uniffi_lilia_ffi_checksum_func_ts_compress_points() and 0xFFFF) != 49765) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_func_ts_decompress_points() and 0xFFFF) != 42286) {
+    if ((lib.uniffi_lilia_ffi_checksum_func_ts_decompress_points() and 0xFFFF) != 77) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint() and 0xFFFF) != 652) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint() and 0xFFFF) != 57475) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint_sync() and 0xFFFF) != 58177) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint_sync() and 0xFFFF) != 5797) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_close() and 0xFFFF) != 17493) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_close() and 0xFFFF) != 30618) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_close_sync() and 0xFFFF) != 40459) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_close_sync() and 0xFFFF) != 45073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete() and 0xFFFF) != 47072) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete() and 0xFFFF) != 63489) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete_sync() and 0xFFFF) != 4476) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete_sync() and 0xFFFF) != 37841) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search() and 0xFFFF) != 65378) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search() and 0xFFFF) != 9063) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search_sync() and 0xFFFF) != 14954) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search_sync() and 0xFFFF) != 59943) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index() and 0xFFFF) != 27087) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index() and 0xFFFF) != 749) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index_sync() and 0xFFFF) != 49381) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index_sync() and 0xFFFF) != 25233) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary() and 0xFFFF) != 60875) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary() and 0xFFFF) != 37341) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary_sync() and 0xFFFF) != 12942) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary_sync() and 0xFFFF) != 2937) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search() and 0xFFFF) != 20588) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search() and 0xFFFF) != 10248) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search_sync() and 0xFFFF) != 28953) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search_sync() and 0xFFFF) != 42688) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search() and 0xFFFF) != 8009) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search() and 0xFFFF) != 51614) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search_sync() and 0xFFFF) != 51924) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search_sync() and 0xFFFF) != 49456) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest() and 0xFFFF) != 58650) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest() and 0xFFFF) != 59037) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest_sync() and 0xFFFF) != 64345) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest_sync() and 0xFFFF) != 3049) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence() and 0xFFFF) != 42610) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence() and 0xFFFF) != 16746) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence_sync() and 0xFFFF) != 64731) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence_sync() and 0xFFFF) != 42700) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point() and 0xFFFF) != 63948) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point() and 0xFFFF) != 41137) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point_sync() and 0xFFFF) != 61459) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point_sync() and 0xFFFF) != 19598) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point() and 0xFFFF) != 9555) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point() and 0xFFFF) != 63286) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point_sync() and 0xFFFF) != 28213) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point_sync() and 0xFFFF) != 22446) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points() and 0xFFFF) != 30461) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points() and 0xFFFF) != 42016) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points_sync() and 0xFFFF) != 34742) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points_sync() and 0xFFFF) != 39336) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points() and 0xFFFF) != 19762) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points() and 0xFFFF) != 9164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points_sync() and 0xFFFF) != 8845) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points_sync() and 0xFFFF) != 16059) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence() and 0xFFFF) != 3191) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence() and 0xFFFF) != 61285) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence_sync() and 0xFFFF) != 62087) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence_sync() and 0xFFFF) != 32039) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance() and 0xFFFF) != 30803) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance() and 0xFFFF) != 28107) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance_sync() and 0xFFFF) != 34018) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance_sync() and 0xFFFF) != 47293) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge() and 0xFFFF) != 44264) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge() and 0xFFFF) != 49592) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge_sync() and 0xFFFF) != 46216) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge_sync() and 0xFFFF) != 27115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node() and 0xFFFF) != 19564) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node() and 0xFFFF) != 51333) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node_sync() and 0xFFFF) != 45231) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node_sync() and 0xFFFF) != 52323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node() and 0xFFFF) != 844) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node() and 0xFFFF) != 12727) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node_sync() and 0xFFFF) != 52454) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node_sync() and 0xFFFF) != 32559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors() and 0xFFFF) != 23389) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors() and 0xFFFF) != 15604) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors_sync() and 0xFFFF) != 11454) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors_sync() and 0xFFFF) != 28156) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability() and 0xFFFF) != 35571) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability() and 0xFFFF) != 34152) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability_sync() and 0xFFFF) != 41769) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability_sync() and 0xFFFF) != 4102) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge() and 0xFFFF) != 18041) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge() and 0xFFFF) != 30787) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge_sync() and 0xFFFF) != 30736) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge_sync() and 0xFFFF) != 29081) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node() and 0xFFFF) != 14652) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node() and 0xFFFF) != 55096) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node_sync() and 0xFFFF) != 41578) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node_sync() and 0xFFFF) != 32881) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check() and 0xFFFF) != 36573) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check() and 0xFFFF) != 34854) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check_sync() and 0xFFFF) != 49798) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check_sync() and 0xFFFF) != 58639) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index() and 0xFFFF) != 31595) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index() and 0xFFFF) != 10286) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index_sync() and 0xFFFF) != 20162) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index_sync() and 0xFFFF) != 51559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete() and 0xFFFF) != 25177) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete() and 0xFFFF) != 6613) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete_sync() and 0xFFFF) != 28260) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete_sync() and 0xFFFF) != 48685) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index() and 0xFFFF) != 1745) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index() and 0xFFFF) != 62298) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index_sync() and 0xFFFF) != 39089) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index_sync() and 0xFFFF) != 56497) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_find() and 0xFFFF) != 39178) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_find() and 0xFFFF) != 17738) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_find_sync() and 0xFFFF) != 51097) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_find_sync() and 0xFFFF) != 38028) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_get() and 0xFFFF) != 33371) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_get() and 0xFFFF) != 35153) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_get_sync() and 0xFFFF) != 20430) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_get_sync() and 0xFFFF) != 61161) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes() and 0xFFFF) != 12835) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes() and 0xFFFF) != 36468) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes_sync() and 0xFFFF) != 1517) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes_sync() and 0xFFFF) != 59744) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_put() and 0xFFFF) != 17442) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_put() and 0xFFFF) != 40767) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_put_sync() and 0xFFFF) != 51157) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_json_put_sync() and 0xFFFF) != 603) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete() and 0xFFFF) != 45721) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete() and 0xFFFF) != 15384) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete_sync() and 0xFFFF) != 4560) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete_sync() and 0xFFFF) != 56835) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get() and 0xFFFF) != 46536) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get() and 0xFFFF) != 40876) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get_sync() and 0xFFFF) != 21180) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get_sync() and 0xFFFF) != 44931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan() and 0xFFFF) != 40180) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan() and 0xFFFF) != 60401) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan_sync() and 0xFFFF) != 58157) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan_sync() and 0xFFFF) != 58323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set() and 0xFFFF) != 37589) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set() and 0xFFFF) != 19314) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set_sync() and 0xFFFF) != 15188) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set_sync() and 0xFFFF) != 7694) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check() and 0xFFFF) != 11755) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check() and 0xFFFF) != 22610) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check_sync() and 0xFFFF) != 11844) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check_sync() and 0xFFFF) != 21253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query() and 0xFFFF) != 64790) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query() and 0xFFFF) != 5444) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query_sync() and 0xFFFF) != 12997) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query_sync() and 0xFFFF) != 54853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points() and 0xFFFF) != 57296) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points() and 0xFFFF) != 46743) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points_sync() and 0xFFFF) != 98) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points_sync() and 0xFFFF) != 49656) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention() and 0xFFFF) != 5059) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention() and 0xFFFF) != 58297) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention_sync() and 0xFFFF) != 12954) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention_sync() and 0xFFFF) != 63446) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy() and 0xFFFF) != 20566) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy() and 0xFFFF) != 50487) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy_sync() and 0xFFFF) != 34231) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy_sync() and 0xFFFF) != 8962) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy() and 0xFFFF) != 6788) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy() and 0xFFFF) != 45608) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy_sync() and 0xFFFF) != 42307) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy_sync() and 0xFFFF) != 42442) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies() and 0xFFFF) != 46500) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies() and 0xFFFF) != 14959) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies_sync() and 0xFFFF) != 26535) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies_sync() and 0xFFFF) != 15620) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto() and 0xFFFF) != 56567) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto() and 0xFFFF) != 25492) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto_sync() and 0xFFFF) != 47944) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto_sync() and 0xFFFF) != 39083) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range() and 0xFFFF) != 29610) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range() and 0xFFFF) != 33698) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_sync() and 0xFFFF) != 32899) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_sync() and 0xFFFF) != 28737) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution() and 0xFFFF) != 52957) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution() and 0xFFFF) != 4853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution_sync() and 0xFFFF) != 10871) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution_sync() and 0xFFFF) != 61029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats() and 0xFFFF) != 37148) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats() and 0xFFFF) != 4344) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats_sync() and 0xFFFF) != 9348) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats_sync() and 0xFFFF) != 55573) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy() and 0xFFFF) != 57196) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy() and 0xFFFF) != 40889) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy_sync() and 0xFFFF) != 26885) {
+    if ((lib.uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy_sync() and 0xFFFF) != 50963) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_lilia_ffi_checksum_constructor_liliadatabase_open() and 0xFFFF) != 58626) {
+    if ((lib.uniffi_lilia_ffi_checksum_constructor_liliadatabase_open() and 0xFFFF) != 23902) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1548,7 +1607,8 @@ internal object uniffiRustFutureContinuationCallbackImpl: UniffiRustFutureContin
 internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
     rustFuture: Long,
     pollFunc: (Long, UniffiRustFutureContinuationCallback, Long) -> Unit,
-    completeFunc: (Long, UniffiRustCallStatus) -> F,
+    // Takes a pointer to the call status, see `UniffiRustCallStatusBuffer`.
+    completeFunc: (Long, Pointer) -> F,
     freeFunc: (Long) -> Unit,
     liftFunc: (F) -> T,
     errorHandler: UniffiRustCallStatusErrorHandler<E>
@@ -1564,6 +1624,9 @@ internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
             }
         } while (pollResult != UNIFFI_RUST_FUTURE_POLL_READY);
 
+        // Polling takes no call status. Completing does, and runs on whichever thread resumed
+        // this coroutine. That's fine: the call doesn't suspend, so it acquires and releases a
+        // status buffer of that thread around a single synchronous FFI call.
         return liftFunc(
             uniffiRustCallWithError(errorHandler, { status -> completeFunc(rustFuture, status) })
         )
@@ -2406,7 +2469,12 @@ open class LiliaDatabase: Disposable, AutoCloseable, LiliaDatabaseInterface
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_lilia_ffi_fn_clone_liliadatabase(handle, status)
+            UniffiLib.uniffi_lilia_ffi_fn_clone_liliadatabase(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -6387,6 +6455,12 @@ public object FfiConverterSequenceTypeFfiTimeSeriesRetentionRule: FfiConverterRu
     }
     
 
+        /**
+         * Binding of [`lilia_core::compress_timeseries`].
+         *
+         * # Errors
+         * Returns the error of [`lilia_core::compress_timeseries`], mapped to [`LiliaFfiError`].
+         */
     @Throws(LiliaFfiException::class) fun `tsCompressPoints`(`points`: List<FfiTimeSeriesPoint>): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(LiliaFfiException) { _status ->
@@ -6399,6 +6473,13 @@ public object FfiConverterSequenceTypeFfiTimeSeriesRetentionRule: FfiConverterRu
     }
     
 
+        /**
+         * Binding of [`lilia_core::decompress_timeseries`].
+         *
+         * # Errors
+         * Returns the error of [`lilia_core::decompress_timeseries`], mapped to
+         * [`LiliaFfiError`].
+         */
     @Throws(LiliaFfiException::class) fun `tsDecompressPoints`(`bytes`: kotlin.ByteArray): List<FfiTimeSeriesPoint> {
             return FfiConverterSequenceTypeFfiTimeSeriesPoint.lift(
     uniffiRustCallWithError(LiliaFfiException) { _status ->

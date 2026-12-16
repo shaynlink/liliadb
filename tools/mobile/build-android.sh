@@ -16,7 +16,8 @@ mkdir -p "${BUILD_DIR}"
 mkdir -p "${OUT_DIR}/jniLibs"
 mkdir -p "${KOTLIN_DIR}/src/main/java"
 
-# 1. Build host uniffi-bindgen CLI if needed
+# 1. Build host uniffi-bindgen CLI. Cargo decides what is up to date: a tool or a library left by
+# an earlier build would generate bindings that no longer match the Rust sources.
 BINDGEN="${ROOT_DIR}/target/debug/uniffi-bindgen"
 case "$(uname -s)" in
     Darwin) HOST_LIBRARY="${ROOT_DIR}/target/debug/liblilia_ffi.dylib" ;;
@@ -25,16 +26,12 @@ case "$(uname -s)" in
     *) echo "unsupported host OS for UniFFI bindings: $(uname -s)" >&2; exit 1 ;;
 esac
 
-if [ ! -f "${BINDGEN}" ]; then
-    echo "==> [LiliaDB] Building uniffi-bindgen tool..."
-    cargo build -p lilia-ffi --features cli --bin uniffi-bindgen
-fi
+echo "==> [LiliaDB] Building uniffi-bindgen tool..."
+cargo build -p lilia-ffi --features cli --bin uniffi-bindgen
 
-# 2. Build host dylib to extract UniFFI metadata & Kotlin bindings if needed
-if [ ! -f "${HOST_LIBRARY}" ]; then
-    echo "==> [LiliaDB] Building host dylib for metadata..."
-    cargo build -p lilia-ffi --lib
-fi
+# 2. Build host dylib to extract UniFFI metadata & Kotlin bindings
+echo "==> [LiliaDB] Building host dylib for metadata..."
+cargo build -p lilia-ffi --lib
 
 echo "==> [LiliaDB] Generating Kotlin bindings..."
 ${BINDGEN} generate "${HOST_LIBRARY}" \
