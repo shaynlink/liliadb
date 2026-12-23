@@ -4,7 +4,9 @@
  * Multi-Platform Prebuild Builder for LiliaDB Node SDK (@liliadb/node)
  *
  * Usage:
- *   node tools/build-prebuilds.mjs [--target <target>] [--pack] [--dest <dir>]
+ *   node tools/build-prebuilds.mjs [--target <target>] [--pack] [--dest <dir>] [--skip-build]
+ *
+ * `--skip-build` stages the library the caller has just built.
  *
  * Supported Targets:
  *   - aarch64-apple-darwin      -> @liliadb/node-darwin-arm64
@@ -93,39 +95,28 @@ function main() {
   const hostTarget = detectHostTarget();
   const isCross = target !== hostTarget;
 
-  // Locate output binary first
-  const candidatePaths = [
-    join(rootDir, "target", target, "release", config.libName),
-    join(rootDir, "target", "release", config.libName),
-  ];
+  const hostLib = join(rootDir, "target", "release", config.libName);
+  const targetLib = join(rootDir, "target", target, "release", config.libName);
+  let candidatePaths;
 
-  let sourceLib = null;
-  for (const candidate of candidatePaths) {
-    if (existsSync(candidate)) {
-      sourceLib = candidate;
-      break;
-    }
-  }
-
-  if (!sourceLib && !skipBuild) {
+  if (skipBuild) {
+    // The caller built the library, with or without `--target`.
+    candidatePaths = [targetLib, hostLib];
+  } else {
     console.log(`=== Building LiliaDB prebuild for ${target} ===`);
 
-    // Build release binary
+    // Cargo decides what is up to date: a library left by an earlier build may no longer match
+    // the Rust sources. Only the path this build writes is read.
     const buildCmd = isCross
       ? `cargo build -p lilia-node-native --release --target ${target}`
       : `cargo build -p lilia-node-native --release`;
 
     console.log(`> ${buildCmd}`);
     execSync(buildCmd, { cwd: rootDir, stdio: "inherit", shell: true });
-
-    for (const candidate of candidatePaths) {
-      if (existsSync(candidate)) {
-        sourceLib = candidate;
-        break;
-      }
-    }
+    candidatePaths = [isCross ? targetLib : hostLib];
   }
 
+  const sourceLib = candidatePaths.find((path) => existsSync(path));
   if (!sourceLib) {
     console.error(`Error: Could not locate built library. Looked at:`);
     candidatePaths.forEach((p) => console.error(`  - ${p}`));
