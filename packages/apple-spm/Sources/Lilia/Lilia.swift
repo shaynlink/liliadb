@@ -46,6 +46,13 @@ fileprivate extension ForeignBytes {
             data: rawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
         )
     }
+
+    init(mutableRawBufferPointer: UnsafeMutableRawBufferPointer) {
+        self.init(
+            len: Int32(mutableRawBufferPointer.count),
+            data: mutableRawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
 }
 
 // Converter for `&[u8]` / `[ByRef] bytes` arguments.
@@ -84,6 +91,21 @@ fileprivate enum FfiConverterByRefBytes: FfiConverter {
 
     static func write(_ value: Data, into buf: inout [UInt8]) {
         fatalError("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+}
+
+// Converter for `&mut [u8]` / `[ByMutRef] bytes` arguments.
+//
+// Zero-copy and foreign -> Rust only, like `FfiConverterByRefBytes`, but the
+// buffer is writable: Rust's writes through the pointer land directly in the
+// caller's `Data`. The scope-bound `lower(_:_body:)` takes the `Data` `inout`
+// and runs the full FFI call inside `withUnsafeMutableBytes`, whose pointer is
+// only valid for the closure's duration.
+fileprivate enum FfiConverterByMutRefBytes {
+    static func lower<R>(_ value: inout Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeMutableBytes { rawBuf in
+            try body(ForeignBytes(mutableRawBufferPointer: rawBuf))
+        }
     }
 }
 
@@ -2376,7 +2398,7 @@ public func FfiConverterTypeLiliaDatabase_lift(_ handle: UInt64) throws -> Lilia
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLiliaDatabase_lower(_ value: LiliaDatabase) -> UInt64 {
+@Sendable public func FfiConverterTypeLiliaDatabase_lower(_ value: LiliaDatabase) -> UInt64 {
     return FfiConverterTypeLiliaDatabase.lower(value)
 }
 
@@ -2448,7 +2470,7 @@ public func FfiConverterTypeFfiFtsFuzzyHit_lift(_ buf: RustBuffer) throws -> Ffi
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiFtsFuzzyHit_lower(_ value: FfiFtsFuzzyHit) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiFtsFuzzyHit_lower(_ value: FfiFtsFuzzyHit) -> RustBuffer {
     return FfiConverterTypeFfiFtsFuzzyHit.lower(value)
 }
 
@@ -2510,7 +2532,7 @@ public func FfiConverterTypeFfiFtsHit_lift(_ buf: RustBuffer) throws -> FfiFtsHi
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiFtsHit_lower(_ value: FfiFtsHit) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiFtsHit_lower(_ value: FfiFtsHit) -> RustBuffer {
     return FfiConverterTypeFfiFtsHit.lower(value)
 }
 
@@ -2580,7 +2602,7 @@ public func FfiConverterTypeFfiFtsPhoneticHit_lift(_ buf: RustBuffer) throws -> 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiFtsPhoneticHit_lower(_ value: FfiFtsPhoneticHit) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiFtsPhoneticHit_lower(_ value: FfiFtsPhoneticHit) -> RustBuffer {
     return FfiConverterTypeFfiFtsPhoneticHit.lower(value)
 }
 
@@ -2642,7 +2664,7 @@ public func FfiConverterTypeFfiFtsSuggestion_lift(_ buf: RustBuffer) throws -> F
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiFtsSuggestion_lower(_ value: FfiFtsSuggestion) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiFtsSuggestion_lower(_ value: FfiFtsSuggestion) -> RustBuffer {
     return FfiConverterTypeFfiFtsSuggestion.lower(value)
 }
 
@@ -2704,7 +2726,7 @@ public func FfiConverterTypeFfiGeofenceMatch_lift(_ buf: RustBuffer) throws -> F
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiGeofenceMatch_lower(_ value: FfiGeofenceMatch) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiGeofenceMatch_lower(_ value: FfiGeofenceMatch) -> RustBuffer {
     return FfiConverterTypeFfiGeofenceMatch.lower(value)
 }
 
@@ -2774,7 +2796,7 @@ public func FfiConverterTypeFfiGpsPoint_lift(_ buf: RustBuffer) throws -> FfiGps
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiGpsPoint_lower(_ value: FfiGpsPoint) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiGpsPoint_lower(_ value: FfiGpsPoint) -> RustBuffer {
     return FfiConverterTypeFfiGpsPoint.lower(value)
 }
 
@@ -2836,7 +2858,7 @@ public func FfiConverterTypeFfiGraphEdge_lift(_ buf: RustBuffer) throws -> FfiGr
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiGraphEdge_lower(_ value: FfiGraphEdge) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiGraphEdge_lower(_ value: FfiGraphEdge) -> RustBuffer {
     return FfiConverterTypeFfiGraphEdge.lower(value)
 }
 
@@ -2898,7 +2920,7 @@ public func FfiConverterTypeFfiGraphNode_lift(_ buf: RustBuffer) throws -> FfiGr
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiGraphNode_lower(_ value: FfiGraphNode) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiGraphNode_lower(_ value: FfiGraphNode) -> RustBuffer {
     return FfiConverterTypeFfiGraphNode.lower(value)
 }
 
@@ -2960,7 +2982,7 @@ public func FfiConverterTypeFfiJsonEntry_lift(_ buf: RustBuffer) throws -> FfiJs
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiJsonEntry_lower(_ value: FfiJsonEntry) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiJsonEntry_lower(_ value: FfiJsonEntry) -> RustBuffer {
     return FfiConverterTypeFfiJsonEntry.lower(value)
 }
 
@@ -3021,7 +3043,7 @@ public func FfiConverterTypeFfiJsonIndexInfo_lift(_ buf: RustBuffer) throws -> F
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiJsonIndexInfo_lower(_ value: FfiJsonIndexInfo) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiJsonIndexInfo_lower(_ value: FfiJsonIndexInfo) -> RustBuffer {
     return FfiConverterTypeFfiJsonIndexInfo.lower(value)
 }
 
@@ -3087,7 +3109,7 @@ public func FfiConverterTypeFfiKvEntry_lift(_ buf: RustBuffer) throws -> FfiKvEn
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiKvEntry_lower(_ value: FfiKvEntry) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiKvEntry_lower(_ value: FfiKvEntry) -> RustBuffer {
     return FfiConverterTypeFfiKvEntry.lower(value)
 }
 
@@ -3176,7 +3198,7 @@ public func FfiConverterTypeFfiOpenOptions_lift(_ buf: RustBuffer) throws -> Ffi
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiOpenOptions_lower(_ value: FfiOpenOptions) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiOpenOptions_lower(_ value: FfiOpenOptions) -> RustBuffer {
     return FfiConverterTypeFfiOpenOptions.lower(value)
 }
 
@@ -3234,7 +3256,7 @@ public func FfiConverterTypeFfiSqlQueryResult_lift(_ buf: RustBuffer) throws -> 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiSqlQueryResult_lower(_ value: FfiSqlQueryResult) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiSqlQueryResult_lower(_ value: FfiSqlQueryResult) -> RustBuffer {
     return FfiConverterTypeFfiSqlQueryResult.lower(value)
 }
 
@@ -3288,7 +3310,7 @@ public func FfiConverterTypeFfiTimeSeriesLifecyclePolicy_lift(_ buf: RustBuffer)
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiTimeSeriesLifecyclePolicy_lower(_ value: FfiTimeSeriesLifecyclePolicy) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiTimeSeriesLifecyclePolicy_lower(_ value: FfiTimeSeriesLifecyclePolicy) -> RustBuffer {
     return FfiConverterTypeFfiTimeSeriesLifecyclePolicy.lower(value)
 }
 
@@ -3342,7 +3364,7 @@ public func FfiConverterTypeFfiTimeSeriesPoint_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiTimeSeriesPoint_lower(_ value: FfiTimeSeriesPoint) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiTimeSeriesPoint_lower(_ value: FfiTimeSeriesPoint) -> RustBuffer {
     return FfiConverterTypeFfiTimeSeriesPoint.lower(value)
 }
 
@@ -3400,7 +3422,7 @@ public func FfiConverterTypeFfiTimeSeriesRetentionRule_lift(_ buf: RustBuffer) t
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiTimeSeriesRetentionRule_lower(_ value: FfiTimeSeriesRetentionRule) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiTimeSeriesRetentionRule_lower(_ value: FfiTimeSeriesRetentionRule) -> RustBuffer {
     return FfiConverterTypeFfiTimeSeriesRetentionRule.lower(value)
 }
 
@@ -3462,7 +3484,7 @@ public func FfiConverterTypeFfiTimeSeriesRetentionStats_lift(_ buf: RustBuffer) 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiTimeSeriesRetentionStats_lower(_ value: FfiTimeSeriesRetentionStats) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiTimeSeriesRetentionStats_lower(_ value: FfiTimeSeriesRetentionStats) -> RustBuffer {
     return FfiConverterTypeFfiTimeSeriesRetentionStats.lower(value)
 }
 
@@ -3528,7 +3550,7 @@ public func FfiConverterTypeFfiTimeSeriesStats_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiTimeSeriesStats_lower(_ value: FfiTimeSeriesStats) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiTimeSeriesStats_lower(_ value: FfiTimeSeriesStats) -> RustBuffer {
     return FfiConverterTypeFfiTimeSeriesStats.lower(value)
 }
 
@@ -3600,7 +3622,7 @@ public func FfiConverterTypeFfiDirection_lift(_ buf: RustBuffer) throws -> FfiDi
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiDirection_lower(_ value: FfiDirection) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiDirection_lower(_ value: FfiDirection) -> RustBuffer {
     return FfiConverterTypeFfiDirection.lower(value)
 }
 
@@ -3701,7 +3723,7 @@ public func FfiConverterTypeFfiDownsampleAggregation_lift(_ buf: RustBuffer) thr
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiDownsampleAggregation_lower(_ value: FfiDownsampleAggregation) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiDownsampleAggregation_lower(_ value: FfiDownsampleAggregation) -> RustBuffer {
     return FfiConverterTypeFfiDownsampleAggregation.lower(value)
 }
 
@@ -3786,7 +3808,7 @@ public func FfiConverterTypeFfiDurability_lift(_ buf: RustBuffer) throws -> FfiD
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiDurability_lower(_ value: FfiDurability) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiDurability_lower(_ value: FfiDurability) -> RustBuffer {
     return FfiConverterTypeFfiDurability.lower(value)
 }
 
@@ -3859,7 +3881,7 @@ public func FfiConverterTypeFfiResourceProfile_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiResourceProfile_lower(_ value: FfiResourceProfile) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiResourceProfile_lower(_ value: FfiResourceProfile) -> RustBuffer {
     return FfiConverterTypeFfiResourceProfile.lower(value)
 }
 
@@ -4005,7 +4027,7 @@ public func FfiConverterTypeLiliaFfiError_lift(_ buf: RustBuffer) throws -> Lili
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLiliaFfiError_lower(_ value: LiliaFfiError) -> RustBuffer {
+@Sendable public func FfiConverterTypeLiliaFfiError_lower(_ value: LiliaFfiError) -> RustBuffer {
     return FfiConverterTypeLiliaFfiError.lower(value)
 }
 
@@ -4643,6 +4665,12 @@ public func geoHaversineDistance(lat1: Double, lon1: Double, lat2: Double, lon2:
     )
 })
 }
+/**
+ * Binding of [`lilia_core::compress_timeseries`].
+ *
+ * # Errors
+ * Returns the error of [`lilia_core::compress_timeseries`], mapped to [`LiliaFfiError`].
+ */
 public func tsCompressPoints(points: [FfiTimeSeriesPoint])throws  -> Data  {
     return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeLiliaFfiError_lift) {
         uniffiCallStatus in
@@ -4651,6 +4679,13 @@ public func tsCompressPoints(points: [FfiTimeSeriesPoint])throws  -> Data  {
     )
 })
 }
+/**
+ * Binding of [`lilia_core::decompress_timeseries`].
+ *
+ * # Errors
+ * Returns the error of [`lilia_core::decompress_timeseries`], mapped to
+ * [`LiliaFfiError`].
+ */
 public func tsDecompressPoints(bytes: Data)throws  -> [FfiTimeSeriesPoint]  {
     return try  FfiConverterSequenceTypeFfiTimeSeriesPoint.lift(try rustCallWithError(FfiConverterTypeLiliaFfiError_lift) {
         uniffiCallStatus in
@@ -4669,307 +4704,307 @@ private enum InitializationResult {
 // the code inside is only computed once.
 private let initializationResult: InitializationResult = {
     // Get the bindings contract version from our ComponentInterface
-    let bindings_contract_version = 30
+    let bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     let scaffolding_contract_version = ffi_lilia_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_lilia_ffi_checksum_func_geo_create_circle_polygon() != 33432) {
+    if (uniffi_lilia_ffi_checksum_func_geo_create_circle_polygon() != 4039) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_func_geo_haversine_distance() != 8178) {
+    if (uniffi_lilia_ffi_checksum_func_geo_haversine_distance() != 24013) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_func_ts_compress_points() != 64642) {
+    if (uniffi_lilia_ffi_checksum_func_ts_compress_points() != 49765) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_func_ts_decompress_points() != 42286) {
+    if (uniffi_lilia_ffi_checksum_func_ts_decompress_points() != 77) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint() != 652) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint() != 57475) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint_sync() != 58177) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_checkpoint_sync() != 5797) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_close() != 17493) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_close() != 30618) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_close_sync() != 40459) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_close_sync() != 45073) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete() != 47072) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete() != 63489) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete_sync() != 4476) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_delete_sync() != 37841) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search() != 65378) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search() != 9063) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search_sync() != 14954) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_fuzzy_search_sync() != 59943) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index() != 27087) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index() != 749) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index_sync() != 49381) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_index_sync() != 25233) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary() != 60875) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary() != 37341) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary_sync() != 12942) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_load_dictionary_sync() != 2937) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search() != 20588) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search() != 10248) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search_sync() != 28953) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_phonetic_search_sync() != 42688) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search() != 8009) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search() != 51614) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search_sync() != 51924) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_search_sync() != 49456) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest() != 58650) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest() != 59037) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest_sync() != 64345) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_fts_suggest_sync() != 3049) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence() != 42610) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence() != 16746) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence_sync() != 64731) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_add_fence_sync() != 42700) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point() != 63948) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point() != 41137) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point_sync() != 61459) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_contains_point_sync() != 19598) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point() != 9555) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point() != 63286) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point_sync() != 28213) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_find_fences_for_point_sync() != 22446) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points() != 30461) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points() != 42016) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points_sync() != 34742) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_get_track_points_sync() != 39336) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points() != 19762) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points() != 9164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points_sync() != 8845) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_record_gps_points_sync() != 16059) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence() != 3191) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence() != 61285) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence_sync() != 62087) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_remove_fence_sync() != 32039) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance() != 30803) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance() != 28107) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance_sync() != 34018) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_geo_track_distance_sync() != 47293) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge() != 44264) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge() != 49592) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge_sync() != 46216) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_add_edge_sync() != 27115) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node() != 19564) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node() != 51333) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node_sync() != 45231) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_delete_node_sync() != 52323) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node() != 844) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node() != 12727) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node_sync() != 52454) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_get_node_sync() != 32559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors() != 23389) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors() != 15604) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors_sync() != 11454) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_neighbors_sync() != 28156) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability() != 35571) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability() != 34152) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability_sync() != 41769) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_reachability_sync() != 4102) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge() != 18041) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge() != 30787) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge_sync() != 30736) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_remove_edge_sync() != 29081) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node() != 14652) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node() != 55096) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node_sync() != 41578) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_graph_set_node_sync() != 32881) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check() != 36573) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check() != 34854) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check_sync() != 49798) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_integrity_check_sync() != 58639) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index() != 31595) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index() != 10286) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index_sync() != 20162) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_create_index_sync() != 51559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete() != 25177) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete() != 6613) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete_sync() != 28260) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_delete_sync() != 48685) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index() != 1745) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index() != 62298) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index_sync() != 39089) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_drop_index_sync() != 56497) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_find() != 39178) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_find() != 17738) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_find_sync() != 51097) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_find_sync() != 38028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_get() != 33371) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_get() != 35153) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_get_sync() != 20430) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_get_sync() != 61161) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes() != 12835) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes() != 36468) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes_sync() != 1517) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_list_indexes_sync() != 59744) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_put() != 17442) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_put() != 40767) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_put_sync() != 51157) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_json_put_sync() != 603) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete() != 45721) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete() != 15384) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete_sync() != 4560) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_delete_sync() != 56835) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get() != 46536) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get() != 40876) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get_sync() != 21180) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_get_sync() != 44931) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan() != 40180) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan() != 60401) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan_sync() != 58157) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_scan_sync() != 58323) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set() != 37589) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set() != 19314) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set_sync() != 15188) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_kv_set_sync() != 7694) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check() != 11755) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check() != 22610) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check_sync() != 11844) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_quick_check_sync() != 21253) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query() != 64790) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query() != 5444) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query_sync() != 12997) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_sql_query_sync() != 54853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points() != 57296) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points() != 46743) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points_sync() != 98) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_append_points_sync() != 49656) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention() != 5059) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention() != 58297) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention_sync() != 12954) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_apply_retention_sync() != 63446) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy() != 20566) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy() != 50487) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy_sync() != 34231) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_delete_policy_sync() != 8962) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy() != 6788) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy() != 45608) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy_sync() != 42307) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_get_policy_sync() != 42442) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies() != 46500) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies() != 14959) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies_sync() != 26535) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_list_policies_sync() != 15620) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto() != 56567) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto() != 25492) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto_sync() != 47944) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_auto_sync() != 39083) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range() != 29610) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range() != 33698) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_sync() != 32899) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_sync() != 28737) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution() != 52957) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution() != 4853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution_sync() != 10871) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_range_with_resolution_sync() != 61029) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats() != 37148) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats() != 4344) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats_sync() != 9348) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_query_stats_sync() != 55573) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy() != 57196) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy() != 40889) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy_sync() != 26885) {
+    if (uniffi_lilia_ffi_checksum_method_liliadatabase_ts_set_policy_sync() != 50963) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_lilia_ffi_checksum_constructor_liliadatabase_open() != 58626) {
+    if (uniffi_lilia_ffi_checksum_constructor_liliadatabase_open() != 23902) {
         return InitializationResult.apiChecksumMismatch
     }
 

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Swift and Kotlin SDKs**: the committed bindings are regenerated with `uniffi` 0.33, which the
+  Rust library already used. Swift failed on its first call with a contract version mismatch;
+  Kotlin ran on the outdated contract without checking it, and now checks it when it loads.
+- `tools/mobile/build-apple.sh` and `build-android.sh` always rebuild the library they read the
+  bindings from, instead of reusing one an earlier build left in `target/`.
+- `tools/build-prebuilds.mjs` stages the Node addon with an atomic rename, so that replacing an
+  addon a process has loaded neither changes it under that process nor leaves macOS with a stale
+  code signature.
+
+### Security
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and `ark-crypto-primitives` 0.6.1
+  (RUSTSEC-2026-0664).
+
 ## [0.2.0-alpha.1] - 2026-12-08
 
 ### Added

@@ -40,20 +40,17 @@ mkdir -p "${BUILD_DIR}"
 mkdir -p "${OUT_DIR}"
 mkdir -p "${SPM_DIR}/Sources/Lilia"
 
-# 1. Build host uniffi-bindgen CLI if needed
+# 1. Build host uniffi-bindgen CLI. Cargo decides what is up to date: a tool or a library left by
+# an earlier build would generate bindings that no longer match the Rust sources.
 BINDGEN="${ROOT_DIR}/target/debug/uniffi-bindgen"
 HOST_DYLIB="${ROOT_DIR}/target/debug/liblilia_ffi.dylib"
 
-if [ ! -f "${BINDGEN}" ]; then
-    echo "==> [LiliaDB] Building uniffi-bindgen tool..."
-    cargo build -p lilia-ffi --features cli --bin uniffi-bindgen
-fi
+echo "==> [LiliaDB] Building uniffi-bindgen tool..."
+cargo build -p lilia-ffi --features cli --bin uniffi-bindgen
 
 # 2. Build host dylib to extract UniFFI metadata & Swift bindings
-if [ ! -f "${HOST_DYLIB}" ]; then
-    echo "==> [LiliaDB] Building host dylib for metadata..."
-    cargo build -p lilia-ffi --lib
-fi
+echo "==> [LiliaDB] Building host dylib for metadata..."
+cargo build -p lilia-ffi --lib
 
 echo "==> [LiliaDB] Generating Swift bindings & C headers..."
 ${BINDGEN} generate "${HOST_DYLIB}" \

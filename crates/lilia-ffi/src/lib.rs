@@ -22,6 +22,10 @@ mod records;
 pub use database::LiliaDatabase;
 pub use records::*;
 
+/// Binding of [`lilia_core::compress_timeseries`].
+///
+/// # Errors
+/// Returns the error of [`lilia_core::compress_timeseries`], mapped to [`LiliaFfiError`].
 #[uniffi::export]
 pub fn ts_compress_points(points: Vec<FfiTimeSeriesPoint>) -> Result<Vec<u8>, LiliaFfiError> {
     let core_points: Vec<lilia_core::TimeSeriesPoint> =
@@ -30,6 +34,11 @@ pub fn ts_compress_points(points: Vec<FfiTimeSeriesPoint>) -> Result<Vec<u8>, Li
     Ok(comp)
 }
 
+/// Binding of [`lilia_core::decompress_timeseries`].
+///
+/// # Errors
+/// Returns the error of [`lilia_core::decompress_timeseries`], mapped to
+/// [`LiliaFfiError`].
 #[uniffi::export]
 pub fn ts_decompress_points(bytes: Vec<u8>) -> Result<Vec<FfiTimeSeriesPoint>, LiliaFfiError> {
     let core_points = lilia_core::decompress_timeseries(&bytes)?;
