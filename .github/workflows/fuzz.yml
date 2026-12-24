@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 120
     env:
       SECONDS_PER_TARGET: ${{ inputs.seconds || '600' }}
+      # cargo-fuzz builds for the target it was itself compiled for, and its prebuilt binary is a
+      # musl one: the sanitizers need a dynamically linked libc.
+      FUZZ_TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
@@ -39,7 +42,7 @@ jobs:
         run: pnpm --filter @liliadb/client build && node fuzz/seeds.mjs
       - name: Build the targets
         working-directory: fuzz
-        run: cargo +nightly fuzz build -O
+        run: cargo +nightly fuzz build -O --target "$FUZZ_TARGET"
       - name: Run each target
         working-directory: fuzz
         shell: bash
@@ -47,7 +50,7 @@ jobs:
           set -euo pipefail
           for target in $(cargo +nightly fuzz list); do
             echo "::group::$target"
-            cargo +nightly fuzz run -O "$target" -- \
+            cargo +nightly fuzz run -O --target "$FUZZ_TARGET" "$target" -- \
               -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=20
             echo "::endgroup::"
           done
