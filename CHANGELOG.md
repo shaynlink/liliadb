@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Dependencies**: DataFusion 56 with `datafusion-functions-json` 0.56 (Arrow 60), `jieba-rs` 0.12,
+  `windows-sys` 0.101, and the minor and patch releases of the workspace and of
+  `tools/lilia-bench`. Dependabot no longer proposes `dtolnay/rust-toolchain` versions: the
+  workflows follow `rust-toolchain.toml`.
+
 ### Fixed
 - **Swift and Kotlin SDKs**: the committed bindings are regenerated with `uniffi` 0.33, which the
   Rust library already used. Swift failed on its first call with a contract version mismatch;
@@ -18,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/build-prebuilds.mjs` stages the Node addon with an atomic rename, so that replacing an
   addon a process has loaded neither changes it under that process nor leaves macOS with a stale
   code signature.
+- `tools/build-prebuilds.mjs` always builds the library it stages, instead of reusing one an
+  earlier build left in `target/`.
 
 ### Security
 - `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and `ark-crypto-primitives` 0.6.1

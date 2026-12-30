@@ -61,12 +61,12 @@ impl TableProvider for ColumnarTableProvider {
     async fn scan(
         &self,
         _state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         _limit: Option<usize>,
     ) -> DataFusionResult<Arc<dyn ExecutionPlan>> {
         let output: Vec<usize> = match projection {
-            Some(fields) => fields.clone(),
+            Some(fields) => fields.to_vec(),
             None => (0..self.schema.fields().len()).collect(),
         };
         // `SELECT count(*)` asks for no column at all; the key column is read so the

@@ -35,6 +35,9 @@ updates:
     groups:
       github-actions:
         update-types: [minor, patch]
+    ignore:
+      # Its versions are Rust releases (and exist before them): they follow rust-toolchain.toml.
+      - dependency-name: dtolnay/rust-toolchain
 
   - package-ecosystem: gradle
     directories: [/packages/android-sdk, /packages/react-native/android, /packages/flutter/android]
