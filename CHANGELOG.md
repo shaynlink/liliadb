@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `windows-sys` 0.101, and the minor and patch releases of the workspace and of
   `tools/lilia-bench`. Dependabot no longer proposes `dtolnay/rust-toolchain` versions: the
   workflows follow `rust-toolchain.toml`.
+- **Tooling**: nx and `@nx/js` 24.2.1, which support `minimatch` 11 without the patch the workspace
+  carried. Dependabot no longer checks the Apple Swift package, which has no external dependency.
 
 ### Fixed
 - **Swift and Kotlin SDKs**: the committed bindings are regenerated with `uniffi` 0.33, which the
@@ -30,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and `ark-crypto-primitives` 0.6.1
   (RUSTSEC-2026-0664).
+- npm development dependencies: `tar` 8.2.3, `minimatch` 11.0.31 and
+  `@isaacs/nonrecursive-glob-match` 1.1.14 clear the open advisories. `node-gyp` 13 and a patch of
+  `sqlite3`, used by the benchmarks, follow the API of `tar` 8.
 
 ## [0.2.0-alpha.1] - 2026-12-08
 

@@ -47,11 +47,6 @@ updates:
       gradle:
         update-types: [minor, patch]
 
-  - package-ecosystem: swift
-    directory: /packages/apple-spm
-    schedule:
-      interval: weekly
-
   - package-ecosystem: pub
     directory: /packages/flutter
     schedule:
