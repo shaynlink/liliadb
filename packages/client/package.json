@@ -24,7 +24,7 @@
     "package": "pnpm pack --pack-destination ../../dist"
   },
   "dependencies": {
-    "msgpackr": "2.1.4"
+    "msgpackr": "2.1.6"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
